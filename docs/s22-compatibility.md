@@ -408,6 +408,39 @@ The fork exports `ggml_backend_vk_force_matmul_tiles` (diagnostic), and the repo
 default and at each tile alone, each beside its small product's NMSE against the cores. This is the
 figure a tuning decision needs, from the device; nothing is changed by it yet.
 
+### APK v11 on the phone: OpenCL back, the bisection, and the tile timings (2026-11-30)
+
+- **OpenCL armed again** for the prompt (measured 1.3x the cores this run; 1.6x and 1.7x before),
+  once the record was keyed by the new engine id. Vulkan0 measured 0.2x.
+- **Bisection** (`bisect.` lines): the three q4_K controls and q5_K refused (VkResult -13,
+  `VK_ERROR_UNKNOWN`), q6_K created, exactly as in the pipeline check, so the test reproduces the
+  refusal. Of the variants only **`q4k-no-b`** was created: with the activation loads replaced by a
+  constant, the module compiles; without the scale decode, the scale loads, the quant loads or
+  `dm`, it is still refused. The loads themselves are not the cause (q6_K and q2_K load the same
+  buffer, through vec4 and vec2 views). Taking B away also lets the compiler fold the whole
+  B-dependent arithmetic (four 4-term `fma` chains and the 16-term `smin` chain, per column), so
+  what the compiler stops on is most likely that arithmetic: its depth or its register pressure.
+  Not narrowed further, for the reason below.
+- **Tile timings** (q4_K 4096x2048 times 512 tokens, median of 5, each checked against the cores):
+
+| Configuration | GFLOP/s | ms | NMSE vs cores |
+| --- | --- | --- | --- |
+| Vulkan0, vendor default (= medium) | 46.0 | 186.8 | 2.6e-5 |
+| Vulkan0, small | 38.6 | 222.6 | 2.6e-5 |
+| Vulkan0, medium | 46.0 | 186.8 | 2.6e-5 |
+| Vulkan0, large | 5.0 | 1702.5 | 2.6e-5 |
+| GPUOpenCL | **577.4** | 14.9 | 1.5e-5 |
+| CPU (4 threads) | 141.5 | 60.7 | 0 |
+
+  Qualcomm's default is already the best tile; no tile closes the gap. On the kernel alone OpenCL
+  is 12.5x Vulkan and 4.1x the cores. ggml's generic Vulkan matmul (no cooperative matrix or integer
+  dot on this driver) is not a path to a fast prompt here; Qualcomm's own Adreno kernels in the OpenCL
+  backend are. Vulkan work on this phone stops at correctness: it creates what it runs, falls back
+  where it does not, and the planner leaves it unarmed.
+- **Where the next speed is**: OpenCL's kernel is 4.1x the cores, its whole-prompt figure 1.3-1.7x.
+  The rest of a prompt (what runs on the cores beside it, the weights copied to the device for the
+  pass, the streamed experts) is where the difference goes, and that is the next thing to measure.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):
