@@ -50,6 +50,7 @@
 #include "user_dirs.h"
 #include "bmoe/params.h"
 #include "bmoe/probe.h"
+#include "ggml-backend.h"
 #include "bmoe/session.h"
 #include "bmoe/version.h"
 
@@ -91,6 +92,60 @@ constexpr double kVulkanPipelineSeconds = 600.0;
 constexpr const char * kVulkanPipelinePrefixes = ""; // every pipeline
 constexpr const char * kVulkanPipelineMarker = "BMOE_VKP";
 constexpr int kNoPipelineCheck = 3; // the child's exit code where no backend offers the check
+// The report's matmul timings: one child per device and, on Vulkan, per tile size. A q4_K weight
+// 4096 x 2048 times 512 tokens, the shape of a prompt's projections in a 2048-wide model.
+constexpr double kMatmulBenchSeconds = 120.0;
+constexpr const char * kMatmulBenchMarker = "BMOE_VKB";
+constexpr int kMatmulBenchM = 4096, kMatmulBenchN = 512, kMatmulBenchK = 2048, kMatmulBenchReps = 5;
+
+// The report's matmul timings (time_device_matmul): the cores, each GPU backend, and Vulkan at each
+// tile size, each in a child of its own: a tile size is fixed when its device is first used, and a
+// driver that ends the process takes only that line with it.
+std::string matmul_timings() {
+    std::vector<std::pair<std::string, int>> runs;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        const enum ggml_backend_dev_type t = ggml_backend_dev_type(d);
+        if (t != GGML_BACKEND_DEVICE_TYPE_CPU && t != GGML_BACKEND_DEVICE_TYPE_GPU &&
+            t != GGML_BACKEND_DEVICE_TYPE_IGPU)
+            continue; // an NPU's backend is weighed by the planner's probes, not here
+        const std::string name = ggml_backend_dev_name(d);
+        runs.push_back({name, 0});
+        if (name.rfind("Vulkan", 0) == 0)
+            for (int tiles : {1, 2, 4})
+                runs.push_back({name, tiles});
+    }
+    std::string text = "matmul: q4_K " + std::to_string(kMatmulBenchM) + "x" + std::to_string(kMatmulBenchK) +
+                       " times " + std::to_string(kMatmulBenchN) + " tokens, median of " +
+                       std::to_string(kMatmulBenchReps) + "\n";
+    const std::string mark = std::string(kMatmulBenchMarker) + " ";
+    for (const auto & [dev, tiles] : runs) {
+        const char * tile_name = tiles == 1 ? "small" : tiles == 2 ? "medium" : tiles == 4 ? "large" : "default";
+        std::string out, why;
+        run_self_child({"--matmul-bench", dev + ":" + std::to_string(tiles)}, kMatmulBenchSeconds, out, why);
+        std::string line = "matmul." + dev + (dev.rfind("Vulkan", 0) == 0 ? std::string(".") + tile_name : "") + ": ";
+        const size_t at = out.find(mark);
+        if (at == std::string::npos) {
+            text += line + "no result (" + (why.empty() ? "the process said nothing" : why) + ")\n";
+            continue;
+        }
+        std::istringstream in(out.substr(at + mark.size(), out.find('\n', at) - at - mark.size()));
+        double ms = 0, gflops = 0, nmse = -1;
+        std::string status;
+        in >> ms >> gflops >> nmse;
+        std::getline(in, status);
+        if (!status.empty() && status[0] == ' ') status.erase(0, 1);
+        char buf[160];
+        if (status != "ok") {
+            text += line + status.substr(0, 160) + "\n";
+            continue;
+        }
+        std::snprintf(buf, sizeof(buf), "%.1f GFLOP/s (%.1f ms), small product against the CPU's: NMSE %.1e%s", gflops,
+                      ms, nmse, nmse > 1e-3 ? " - WRONG" : "");
+        text += line + buf + "\n";
+    }
+    return text;
+}
 
 // The server's workers. A request holds one for its whole life: an event stream for as long as a UI
 // is open, a chat turn while it runs and while it waits its place in line. Those are bounded
@@ -191,6 +246,7 @@ struct Options {
     std::string probe_device;                     // internal: this process IS such a child; probe this device and exit
     bool vulkan_report = false;                   // internal: this process is the Vulkan report's child
     bool vulkan_pipelines = false;                // internal: this process is the pipeline check's child
+    std::string matmul_bench;                     // internal: this process times "<device>:<vk tiles>"
     std::map<std::string, std::string> launch;    // engine parameters given on the command line
 };
 
@@ -346,6 +402,8 @@ int parse_args(int argc, char ** argv, Options & o) {
             o.vulkan_report = true;
         else if (a == "--vulkan-pipelines")
             o.vulkan_pipelines = true;
+        else if (a == "--matmul-bench")
+            o.matmul_bench = next();
         else if (a == "--hf-endpoint") {
             o.hf_endpoint = next();
             while (!o.hf_endpoint.empty() && o.hf_endpoint.back() == '/')
@@ -533,7 +591,7 @@ struct App {
                     }
             }
             if (rec.hardware.empty()) return;
-            rec.engine = version();
+            rec.engine = engine_id();
             routing.keep_knobs(model, rec);
         });
         static const ServerSeams none;
@@ -803,7 +861,7 @@ struct App {
             if (!load_plan.ok || load_plan.body.value("model", "") != c.model_path) return;
             here.hardware = load_plan.hardware;
         }
-        here.engine = version();
+        here.engine = engine_id();
         std::vector<MeasuredKnobs> kept;
         if (routing.load_knobs(c.model_path, kept))
             if (const MeasuredKnobs * k = find_measured_knobs(kept, here.hardware, here.engine)) here = *k;
@@ -828,10 +886,10 @@ struct App {
                 std::vector<MeasuredKnobs> kept;
                 MeasuredKnobs rec;
                 if (routing.load_knobs(model, kept))
-                    if (const MeasuredKnobs * k = find_measured_knobs(kept, named.hardware, version())) rec = *k;
+                    if (const MeasuredKnobs * k = find_measured_knobs(kept, named.hardware, engine_id())) rec = *k;
                 record_side_unviable(named.basis->facts.plan.config.trial, rec);
                 rec.hardware = named.hardware;
-                rec.engine = version();
+                rec.engine = engine_id();
                 routing.keep_knobs(model, rec);
             }
             PlanOutcome p = other;
@@ -1916,6 +1974,7 @@ void register_routes(httplib::Server & svr, App & app) {
                 text += "pipelines.process: " + pwhy +
                         (last_started.empty() ? "" : ", while creating " + last_started) + "\n";
         }
+        text += matmul_timings();
         send_json(res, json{{"text", text}, {"complete", why.empty() && (pwhy.empty() || pwhy == no_check)}});
     });
     svr.Get("/api/backends", [&, reply](const httplib::Request & req, httplib::Response & res) {
@@ -2039,7 +2098,7 @@ int run(int argc, char ** argv, const Embedding & embedding) {
     // reports the port it took at once. A device probe's child and the pipeline check's child serve
     // nothing and bind nothing: the server that started them holds the port.
     httplib::Server svr;
-    const bool serves = o.probe_device.empty() && !o.vulkan_pipelines;
+    const bool serves = o.probe_device.empty() && !o.vulkan_pipelines && o.matmul_bench.empty();
     if (serves) {
         // A worker is held for a request's whole life, and a connection past the queue is closed at
         // once instead of waiting with no bound behind workers that may not come free.
@@ -2117,6 +2176,18 @@ int run(int argc, char ** argv, const Embedding & embedding) {
                 std::fflush(stdout);
             });
         return asked ? 0 : kNoPipelineCheck;
+    }
+    // The matmul timing's child (/api/diagnostics/vulkan): one device, one configuration, one line.
+    if (!o.matmul_bench.empty()) {
+        const size_t c = o.matmul_bench.rfind(':');
+        const std::string dev = o.matmul_bench.substr(0, c);
+        const int tiles = c == std::string::npos ? 0 : std::atoi(o.matmul_bench.c_str() + c + 1);
+        const MatmulTiming t =
+            time_device_matmul(dev, tiles, kMatmulBenchM, kMatmulBenchN, kMatmulBenchK, kMatmulBenchReps);
+        std::printf("%s %.3f %.2f %.3e %s\n", kMatmulBenchMarker, t.ms, t.gflops, t.nmse,
+                    t.error.empty() ? "ok" : t.error.c_str());
+        std::fflush(stdout);
+        return 0;
     }
     // The child of an isolated device probe: one device, its facts on one line, nothing else. If
     // the driver ends this process, or it never returns, that is the parent's answer about the device.

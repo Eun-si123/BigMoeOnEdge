@@ -23,8 +23,9 @@
 namespace bmoe {
 
 struct MeasuredKnobs {
-    // Whose measurement this is: the machine (hardware_fingerprint) and the engine version
-    // (bmoe::version()) it was measured with. The model is the file it is kept under.
+    // Whose measurement this is: the machine (hardware_fingerprint) and the engine it was measured
+    // with (bmoe::engine_id(): the version and the llama.cpp commit). The model is the file it is
+    // kept under.
     std::string hardware;
     std::string engine;
 
@@ -161,10 +162,14 @@ struct MeasuredKnobs {
     // model wrong results (its top token in 25 of 31 positions) and, with that backend's host buffer
     // on, never returns from that model's first layer. A new engine starts a new record, and tries the
     // device again.
+    // `why` is the latest load's reason for not keeping it, as one of prefill_why_words (empty
+    // where it was kept or nothing said): the plan quotes it, since a refusal it cannot explain on a
+    // phone with no log to read is a refusal nobody can act on.
     struct PrefillWord {
         std::string device;
         int verdict = 0;
         int unconfirmed = 0;
+        std::string why;
     };
     static constexpr int prefill_unconfirmed_max = 2;
     std::vector<PrefillWord> prefill;
@@ -193,7 +198,7 @@ struct MeasuredKnobs {
         r.hardware = hardware;
         r.engine = engine;
         const PrefillWord * w = prefill_word(device);
-        r.prefill.push_back({device, 0, (w && w->verdict == 0 ? w->unconfirmed : 0) + 1});
+        r.prefill.push_back({device, 0, (w && w->verdict == 0 ? w->unconfirmed : 0) + 1, "no-return"});
         return r;
     }
 

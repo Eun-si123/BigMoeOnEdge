@@ -2876,6 +2876,18 @@ struct PrefillSurvey {
     std::string unweighed;
 };
 
+// The latest load's reason for not keeping a prefill device (MeasuredKnobs::PrefillWord::why), as
+// the plan says it; nothing where none was recorded (a record from before reasons were kept).
+std::string prefill_why_text(const std::string & why) {
+    if (why == "no-return") return " (the last load that armed it never returned: the process ended during it)";
+    if (why == "missing") return " (the last load did not find the device)";
+    if (why == "open") return " (the last load could not open it for this model)";
+    if (why == "no-room") return " (the last load's check found no room on it for the confirmation prefill)";
+    if (why == "failed") return " (the last load's confirmation prefill on it failed)";
+    if (why == "mismatch") return " (the last load's confirmation prefill on it did not match the host's)";
+    return "";
+}
+
 PrefillSurvey survey_prefill(const HardwareProfile & hw, const MeasuredKnobs & knobs) {
     PrefillSurvey v;
     for (const ComputeDevice & d : hw.devices) {
@@ -2891,11 +2903,12 @@ PrefillSurvey survey_prefill(const HardwareProfile & hw, const MeasuredKnobs & k
         // thing worse than a slow prompt.
         if (knobs.prefill_refused(d.name)) {
             v.refused = &d;
+            const MeasuredKnobs::PrefillWord & w = *knobs.prefill_word(d.name);
             v.unweighed += "; " + d.name + " was not armed: " +
-                           (knobs.prefill_word(d.name)->verdict < 0
-                                ? "an earlier load of this model here handed it back, its check on this model "
-                                  "refused it"
-                                : "earlier loads of this model here armed it and never kept it");
+                           (w.verdict < 0 ? "an earlier load of this model here handed it back, its check on this model "
+                                            "refused it"
+                                          : "earlier loads of this model here armed it and never kept it") +
+                           prefill_why_text(w.why);
             continue;
         }
         if (d.wide_matmul_gibs <= 0.0) {

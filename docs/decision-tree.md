@@ -653,7 +653,7 @@ flowchart TD
 #### `plan.facts.knobs` — Verdicts measured on this machine, this engine version
 - parent: —
 - code: `core/src/plan/auto_plan.cpp` · `probe_and_plan`
-- condition: `if (const MeasuredKnobs * k = find_measured_knobs(*opt.knobs, hardware_fingerprint(r.hw), version()))`
+- condition: `if (const MeasuredKnobs * k = find_measured_knobs(*opt.knobs, hardware_fingerprint(r.hw), engine_id()))`
 - found → `model.knobs` holds the earlier loads' rates and verdicts. Every rule that names a
   "measured" side reads them.
 - not found → every knob is unmeasured.

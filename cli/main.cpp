@@ -328,7 +328,7 @@ struct RunRecords {
     void keep_knobs(MeasuredKnobs rec) {
         if (hardware.empty() || rec.empty()) return;
         rec.hardware = hardware;
-        rec.engine = version();
+        rec.engine = engine_id();
         store.keep_knobs(model, rec);
     }
 };
@@ -1035,7 +1035,7 @@ int main(int argc, char ** argv) {
         // dt:cli.auto.prefill-unconfirmed
         if (!plan_only && !cfg.prefill.device.empty()) {
             MeasuredKnobs here;
-            if (const MeasuredKnobs * k = find_measured_knobs(knobs_kept, routing.hardware, version())) here = *k;
+            if (const MeasuredKnobs * k = find_measured_knobs(knobs_kept, routing.hardware, engine_id())) here = *k;
             routing.keep_knobs(here.armed_unconfirmed(cfg.prefill.device));
         }
         predicted_s_per_token = plan.allocation.seconds_per_token;

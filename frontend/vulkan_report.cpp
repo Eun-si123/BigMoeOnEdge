@@ -2,6 +2,7 @@
 // it was built with the Vulkan backend, and a machine without a loader gets one line saying so.
 
 #include "vulkan_report.h"
+#include "vulkan_report_bisect.h"
 #include "vulkan_report_spirv.h"
 
 #if defined(__has_include)
@@ -157,48 +158,53 @@ void try_pipelines(
         {"types-1.3", sv::types_13, sizeof(sv::types_13), 3, true},
         {"types-1.5", sv::types_15, sizeof(sv::types_15), 3, true},
     };
-    for (const Module & m : modules) {
-        const std::string row = key + ".spirv." + m.name + ": ";
-        if (m.types && !types_enabled) {
-            emit(row + "skipped (8/16-bit storage, Int8 or Float16 not enabled on this device)");
-            continue;
-        }
-        emit("step: " + key + " pipeline " + m.name);
+    // One compute pipeline from `words`, with `bindings` storage buffers, `push_bytes` of push
+    // constants and the specialization constants `spec` (ids 0..n-1), as ggml creates its own.
+    auto create = [&](const std::string & row, const uint32_t * words, size_t bytes, uint32_t bindings,
+                      uint32_t push_bytes, const std::vector<uint32_t> & spec) {
         auto mi = vk_struct<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
-        mi.codeSize = m.bytes;
-        mi.pCode = m.words;
+        mi.codeSize = bytes;
+        mi.pCode = words;
         VkShaderModule mod = VK_NULL_HANDLE;
         VkResult r = create_module(dev, &mi, nullptr, &mod);
         if (r != VK_SUCCESS) {
             emit(row + "module refused (VkResult " + std::to_string((int) r) + ")");
-            continue;
+            return;
         }
-        VkDescriptorSetLayoutBinding b[3]{};
-        for (uint32_t i = 0; i < m.bindings; ++i) {
+        std::vector<VkDescriptorSetLayoutBinding> b(bindings);
+        for (uint32_t i = 0; i < bindings; ++i) {
             b[i].binding = i;
             b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             b[i].descriptorCount = 1;
             b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
         auto di = vk_struct<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-        di.bindingCount = m.bindings;
-        di.pBindings = b;
+        di.bindingCount = bindings;
+        di.pBindings = b.data();
         VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkPipeline pipeline = VK_NULL_HANDLE;
         r = create_dsl(dev, &di, nullptr, &dsl);
+        VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes};
         if (r == VK_SUCCESS) {
             auto li = vk_struct<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             li.setLayoutCount = 1;
             li.pSetLayouts = &dsl;
+            li.pushConstantRangeCount = push_bytes ? 1 : 0;
+            li.pPushConstantRanges = push_bytes ? &pc : nullptr;
             r = create_layout(dev, &li, nullptr, &layout);
         }
+        std::vector<VkSpecializationMapEntry> entries(spec.size());
+        for (uint32_t i = 0; i < spec.size(); ++i)
+            entries[i] = {i, (uint32_t) (i * sizeof(uint32_t)), sizeof(uint32_t)};
+        VkSpecializationInfo si{(uint32_t) spec.size(), entries.data(), spec.size() * sizeof(uint32_t), spec.data()};
         if (r == VK_SUCCESS) {
             auto ci = vk_struct<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
             ci.stage = vk_struct<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
             ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
             ci.stage.module = mod;
             ci.stage.pName = "main";
+            ci.stage.pSpecializationInfo = spec.empty() ? nullptr : &si;
             ci.layout = layout;
             r = create_pipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline);
         }
@@ -208,6 +214,26 @@ void try_pipelines(
         if (layout) destroy_layout(dev, layout, nullptr);
         if (dsl) destroy_dsl(dev, dsl, nullptr);
         destroy_module(dev, mod, nullptr);
+    };
+    for (const Module & m : modules) {
+        const std::string row = key + ".spirv." + m.name + ": ";
+        if (m.types && !types_enabled) {
+            emit(row + "skipped (8/16-bit storage, Int8 or Float16 not enabled on this device)");
+            continue;
+        }
+        emit("step: " + key + " pipeline " + m.name);
+        create(row, m.words, m.bytes, m.bindings, 0, {});
+    }
+    // ggml-vulkan's q4_K mat-vec and variants of it with one part replaced (vulkan_report_bisect.h),
+    // created as ggml creates its mat-vecs: 5 buffers, its 13-word push constants, and the
+    // specialization it gives the subgroup-sized form (block 64, 2 rows, 1 column).
+    if (!types_enabled) {
+        emit(key + ".bisect: skipped (8/16-bit storage, Int8 or Float16 not enabled on this device)");
+        return;
+    }
+    for (const bisect::Module & m : bisect::modules) {
+        emit("step: " + key + " bisect " + m.name);
+        create(key + ".bisect." + m.name + ": ", m.words, m.bytes, 5, 13 * sizeof(uint32_t), {64, 2, 1});
     }
 }
 

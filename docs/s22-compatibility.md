@@ -379,6 +379,35 @@ The full check: **1941 pipelines, 540 refused** (764 in v9, 957 in v8).
   Decisions section says which of its branches fired (an earlier load that did not keep OpenCL,
   memory, or a conflict). Not yet read.
 
+### APK v11: why OpenCL was not armed, which part of q4_K is refused, and Vulkan's tile sizes
+
+**OpenCL not armed (v10).** The plan's line: `GPUOpenCL was not armed: earlier loads of this model here
+armed it and never kept it`. Two loads in a row that arm a prefill device and do not keep it keep it
+out (`MeasuredKnobs::prefill_unconfirmed_max`); a new engine is meant to try it again. Two faults:
+- The record kept the verdict, not the reason, and a phone has no log to read. It now keeps the
+  latest load's reason (`prefill_why=`: the load never returned, the device was missing, it did not
+  open, its confirmation had no room, failed, or did not match the host's), and the plan's line
+  quotes it.
+- "A new engine" was the version string alone, which every test APK shared (0.50.2), so a refusal
+  left by an earlier build held under every later one. The record's engine is now the version and
+  the llama.cpp commit (`bmoe::engine_id()`, `0.50.2+<commit>`; the submodule's HEAD is a configure
+  dependency). The next load arms OpenCL again; if it is not kept, the line says why.
+
+**q4_K/q5_K mat-vec.** The report creates ten modules from ggml's own source with the NDK glslc
+(`scripts/gen-vulkan-bisect.py`; the controls equal the APK's modules byte for byte), as ggml creates
+its mat-vecs (5 buffers, 13-word push constants, specialization 64/2/1): q4_K as shipped in its three
+reduction forms, q5_K and q6_K, and q4_K with one part replaced by values that do not come from the
+weights: the scale decode, the scale loads, the quant loads, `dm`, the activation loads. If the
+controls are refused as in the pipeline check and one variant is created, that part is the one the
+compiler stops on. Ruled out before this: 8-bit constructs, the `[[unroll]]` (v10), the required
+subgroup size (q2_K/q3_K/q6_K are created with the same) and the vec4 activation view (q6_K uses it).
+
+**Vulkan's tile sizes.** Qualcomm's default in ggml is the medium and small tiles, the large one off.
+The fork exports `ggml_backend_vk_force_matmul_tiles` (diagnostic), and the report times a q4_K
+4096x2048 times 512-token matmul in a process per configuration: the cores, OpenCL, and Vulkan at the
+default and at each tile alone, each beside its small product's NMSE against the cores. This is the
+figure a tuning decision needs, from the device; nothing is changed by it yet.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):
@@ -484,6 +513,6 @@ which is account-walled and not redistributable, so a build here cannot include 
 ### Fork commits pinned
 
 `f7adfde`, `1aa23b22b`, `ba5f8943f`, `8644cb849`, `d486a5759` (reverted by `437dde482`), `d5dde4318`,
-`437dde482`, `525db2870`, `2246879d7`, `ffdc6ccd9`, `2c4e1e569`, `7d59f7581`, `0d86165c1`, `49852130f` on `Eun-si123/llama.cpp`
+`437dde482`, `525db2870`, `2246879d7`, `ffdc6ccd9`, `2c4e1e569`, `7d59f7581`, `0d86165c1`, `49852130f`, `80c45a184` on `Eun-si123/llama.cpp`
 `s22/vk-device-api-gate`, on top of the two upstream hooks (`docs/seam.md`). Unverified on an Adreno
 730. No release or speed claim follows from these changes alone.

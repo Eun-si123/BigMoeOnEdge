@@ -249,6 +249,20 @@ using PipelineReport =
     std::function<void(const std::string & device, const std::string & pipeline, const std::string & status)>;
 bool check_backend_pipelines(const std::string & prefixes, const PipelineReport & report);
 
+// One quantized matmul timed on one device (matmul_bench.cpp), for /api/diagnostics/vulkan: a q4_K
+// weight m x k times k x n activations, the shape a prompt's projections take, `reps` times after a
+// warm-up, and the same product on a small shape compared with the CPU's, so a configuration that is
+// fast and wrong reads as wrong. `vk_tiles` (1 small, 2 medium, 4 large; 0 the vendor's choice) is
+// handed to this engine's llama.cpp fork before the device is first used, which is why each timing
+// runs in a process of its own. Backends must be registered first.
+struct MatmulTiming {
+    double ms = 0.0;     // median of the timed runs
+    double gflops = 0.0; // 2 m n k over that
+    double nmse = -1.0;  // the small product against the CPU's; -1 where it was not compared
+    std::string error;   // why there is no timing
+};
+MatmulTiming time_device_matmul(const std::string & device, int vk_tiles, int m, int n, int k, int reps);
+
 // How much memory this process can hold and expect to keep, which is not what the machine reports
 // as available: where a reclaim compresses, that figure is a floor for what could be taken and an
 // over-promise for what could be kept. Fills hw.holdable_bytes, or leaves it 0 where this machine

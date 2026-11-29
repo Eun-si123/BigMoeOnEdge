@@ -22,4 +22,17 @@ inline const char * version() {
 }
 #endif
 
+// The engine a measured record belongs to: the version and, where the build knew it, the llama.cpp
+// commit the backends came from ("0.50.2+49852130f"). Records are keyed by it, not by version(), so a
+// new build of the kernels measures afresh (core/CMakeLists.txt).
+#ifdef BMOE_ENGINE_ID
+inline const char * engine_id() {
+    return BMOE_ENGINE_ID;
+}
+#else
+inline const char * engine_id() {
+    return version();
+}
+#endif
+
 } // namespace bmoe

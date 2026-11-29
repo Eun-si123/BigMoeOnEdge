@@ -40,6 +40,28 @@ target_compile_features(bmoe_core PUBLIC cxx_std_17)
 # One source of truth for the version: the CMake project version reaches the code only here.
 target_compile_definitions(bmoe_core PUBLIC BMOE_VERSION="${PROJECT_VERSION}")
 
+# The engine a measured record belongs to (model_records): the version and the llama.cpp commit the
+# backends were built from. A record says what a device did under one build of its kernels; read under
+# another it would keep refusing a device a fixed build opens (seen: a phone's OpenCL prefill device,
+# not kept by earlier test builds, stayed refused under every later build of the same version). The
+# submodule's HEAD is a configure dependency, so a pin bump re-reads it.
+set(BMOE_ENGINE_ID "${PROJECT_VERSION}")
+find_package(Git QUIET)
+set(_bmoe_llama "${PROJECT_SOURCE_DIR}/third_party/llama.cpp")
+if(GIT_FOUND AND EXISTS "${_bmoe_llama}/.git")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_bmoe_llama}" rev-parse --short=9 HEAD
+                    OUTPUT_VARIABLE _bmoe_llama_commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_bmoe_llama}" rev-parse --absolute-git-dir
+                    OUTPUT_VARIABLE _bmoe_llama_gitdir OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_bmoe_llama_commit)
+        set(BMOE_ENGINE_ID "${PROJECT_VERSION}+${_bmoe_llama_commit}")
+    endif()
+    if(_bmoe_llama_gitdir AND EXISTS "${_bmoe_llama_gitdir}/HEAD")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bmoe_llama_gitdir}/HEAD")
+    endif()
+endif()
+target_compile_definitions(bmoe_core PUBLIC BMOE_ENGINE_ID="${BMOE_ENGINE_ID}")
+
 if(BMOE_HAVE_LLAMA)
     target_sources(bmoe_core PRIVATE
         src/io/platform_io.cpp
@@ -57,6 +79,7 @@ if(BMOE_HAVE_LLAMA)
         src/plan/device_probe.cpp
         src/plan/isolated_probe.cpp
         src/plan/pipeline_probe.cpp
+        src/plan/matmul_bench.cpp
         src/plan/storage_probe.cpp
         src/plan/placement_probe.cpp
         src/plan/model_probe.cpp

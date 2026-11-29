@@ -399,6 +399,7 @@ struct Session::Impl {
     // load, whose device list it holds, and opened after it.
     std::unique_ptr<detail::PrefillPath> prefill;
     bool prefill_check_refused = false; // its check on this model refused it (confirm_prefill_device)
+    std::string prefill_lost;           // why it was not kept, as a MeasuredKnobs::PrefillWord::why code
 
     // Where the next graph actually goes: a device with no room right now leaves it on the host.
     bool place_prefill(bool on_device, bool hold_slots = false) {
@@ -1106,6 +1107,7 @@ bool Session::Impl::load_model(Opening & o, llama_model ** reference) {
         } else {
             log_printf(LogLevel::Warn, "%s; prefill stays on the CPU", derr.c_str());
             this->cfg.prefill.device.clear();
+            prefill_lost = "missing";
         }
     }
     // dt:open.load.drop-unmappable
@@ -2229,6 +2231,7 @@ bool Session::Impl::open_prefill_device(Opening & o) {
     if (prefill->open(ctx.get(), vocab, *hook, cfg.prefill, cfg.moe, o.n_layer_streamed, perr)) return true;
     // dt:open.prefill.open
     if (!cfg.prefill.best_effort) return o.fail(perr);
+    prefill_lost = "open";
     hand_back_prefill(perr);
     return true;
 }
@@ -2315,13 +2318,16 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         if (rc == 0) rc = pass(true, false, dev_s);
         if (rc == 1) {
             why = "the device had no room for the confirmation prefill";
+            prefill_lost = "no-room";
         } else if (rc != 0) {
             why = "the confirmation prefill failed";
+            prefill_lost = "failed";
         } else {
             // Judged as every device check is (logit_agreement.h): the top token's agreement decides,
             // the distances are logged beside it.
             for (int r = 0; r < rows; ++r)
                 cmp.add(host_logits.data() + (size_t) r * n_vocab, llama_get_logits_ith(c, at[(size_t) r]), n_vocab);
+            if (!cmp.matches()) prefill_lost = "mismatch";
             if (!cmp.matches())
                 why = "it picked the host's next token in " + std::to_string(cmp.same) + " of " + std::to_string(rows) +
                       " positions of a " + std::to_string(want) + "-token prefill: it does not compute this model";
@@ -3018,7 +3024,8 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     // that counts as one more load that did not keep it, not as a refusal.
     // dt:open.prefill-record
     if (!cfg.prefill.device.empty())
-        im.trials.result.set_prefill_word({cfg.prefill.device, im.prefill ? 1 : im.prefill_check_refused ? -1 : 0, 0});
+        im.trials.result.set_prefill_word({cfg.prefill.device, im.prefill ? 1 : im.prefill_check_refused ? -1 : 0, 0,
+                                           im.prefill ? std::string() : im.prefill_lost});
     im.describe_run(o);
     im.warn_about_load(cfg);
 
