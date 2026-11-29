@@ -331,8 +331,19 @@ K-quant mat-vecs, only q4_K and q5_K put `[[unroll]]` on the block loop whose le
 run time (`for (i = ix; i < num_blocks_per_row; i += it_size)`, around a whole superblock's work);
 q2_K, q3_K and q6_K split it into full iterations and one partial call. Every IQ mat-vec (refused)
 has that unrolled loop too. The same attribute made the K-quant dequant loops write zeros on
-lavapipe (above). The next APK drops it from q4_K and q5_K; whether that is the cause is again
-for the phone's check to say.
+lavapipe (above). The next APK (v10) drops it from q4_K and q5_K; whether that is the cause is
+again for the phone's check to say.
+
+v10 also rewrites the **quantized matmul** the same way (fork commit `49852130f`). `matmul_quant`
+is one module for q1_0..tq2_0, picked by a specialization constant, so a single 8-bit vector in any
+type's decoder refuses it for all types, the dead branches included: unpack8 becomes
+`unpack8_vec4` (moved to `types.glsl`, shared with the mat-vecs), q8_0's `i8vec2` becomes
+`bitfieldExtract`, the `uint8_t`/`int8_t` scale temporaries (at most 63) become `uint`/`int`, and
+tq1_0 widens each byte before its select. The audit finds nothing left in `matmul_quant_*` or
+`matmul_id_subgroup_quant_*`; the IQ and FP4 families are untouched. Host, under the S22 shim with
+nothing refused: MUL_MAT **1175/1175** and MUL_MAT_ID **586/586** over q4_0..q6_K and f16
+(q4_K/q5_K alone, after the unroll change: 202/202 and 119/119). If the phone creates it, the
+prompt's matmuls, the MoE's experts included, run on the GPU without the dequant detour.
 
 Measured in the same run (Qwen3.6-35B-A3B Q4_K_M): Vulkan0 **0.4x** the cores on a prompt (1.1x in
 v8), with the host's results; OpenCL 1.6x, still the one armed for the prompt; tokens on the CPU at
@@ -445,6 +456,6 @@ which is account-walled and not redistributable, so a build here cannot include 
 ### Fork commits pinned
 
 `f7adfde`, `1aa23b22b`, `ba5f8943f`, `8644cb849`, `d486a5759` (reverted by `437dde482`), `d5dde4318`,
-`437dde482`, `525db2870`, `2246879d7`, `ffdc6ccd9`, `2c4e1e569`, `7d59f7581` on `Eun-si123/llama.cpp`
+`437dde482`, `525db2870`, `2246879d7`, `ffdc6ccd9`, `2c4e1e569`, `7d59f7581`, `0d86165c1`, `49852130f` on `Eun-si123/llama.cpp`
 `s22/vk-device-api-gate`, on top of the two upstream hooks (`docs/seam.md`). Unverified on an Adreno
 730. No release or speed claim follows from these changes alone.
