@@ -312,6 +312,34 @@ cases fail on lavapipe's cooperative-matrix path, before these changes as after:
 has. **Not yet run on the phone**: whether its compiler now creates the rewritten mat-vecs is what
 the next "Copy Vulkan report" shows.
 
+### APK v9 on the phone: the 8-bit rewrite is created, q4_K/q5_K still not (2026-11-29)
+
+The full check: **1941 pipelines, 764 refused** (957 of 1966 before). Against v8:
+
+| Pipeline | v8 | v9 |
+| --- | --- | --- |
+| `mul_mat_vec_q8_0_*`, `_q2_k_*`, `_q3_k_*`, `_q6_k_*` (and by expert) | refused | **created** |
+| `cpy_q8_0_f32` | refused | **created** |
+| `mul_mat_vec_q4_k_*`, `_q5_k_*` (and by expert) | refused | refused |
+| `matmul_quant_*`, `matmul_id_subgroup_quant_*` (not rewritten) | refused | refused |
+| IQ*, FP4, tq1_0/tq2_0 families (not rewritten) | refused | refused |
+
+So removing the 8-bit vectors is what the compiler needed for q8_0, q2_K, q3_K and q6_K: the
+finding is confirmed for those modules, on the phone. q4_K and q5_K hold no 8-bit value any more
+(`scripts/spirv-8bit-audit.py`) and are still refused, so a second construct is involved. Of the
+K-quant mat-vecs, only q4_K and q5_K put `[[unroll]]` on the block loop whose length is known only at
+run time (`for (i = ix; i < num_blocks_per_row; i += it_size)`, around a whole superblock's work);
+q2_K, q3_K and q6_K split it into full iterations and one partial call. Every IQ mat-vec (refused)
+has that unrolled loop too. The same attribute made the K-quant dequant loops write zeros on
+lavapipe (above). The next APK drops it from q4_K and q5_K; whether that is the cause is again
+for the phone's check to say.
+
+Measured in the same run (Qwen3.6-35B-A3B Q4_K_M): Vulkan0 **0.4x** the cores on a prompt (1.1x in
+v8), with the host's results; OpenCL 1.6x, still the one armed for the prompt; tokens on the CPU at
+2.9 tok/s measured against 5.8 expected, 86% expert-cache hits. The lower Vulkan rate is expected
+from the dequant path: each prompt matmul first writes the whole weight out as f16. That path keeps
+the op on the GPU; whether it is worth it is the planner's measurement, and here it is not.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):
