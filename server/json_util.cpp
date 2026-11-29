@@ -196,6 +196,17 @@ json summary_json(const RunSummary & s, bool cancelled) {
                 {"prefill_tps", s.prefill_seconds > 0 ? s.n_prompt / s.prefill_seconds : 0.0},
                 {"prefill_read_mib", s.prefill_read_mib},
                 {"prefill_dev_tokens", s.prefill_device_tokens},
+                // The prompt's own split, by the same rules as the decode's (bmoe/metrics.h): process CPU,
+                // flash read and stall, cache management, and with a prefill device the nodes it ran and
+                // its arena's reads, its waits for them, and what it copied from the cache instead.
+                {"prefill_cpu_s", s.prefill_cpu_seconds},
+                {"prefill_io_s", s.prefill_io_seconds},
+                {"prefill_stall_s", s.prefill_stall_seconds},
+                {"prefill_mgmt_s", s.prefill_mgmt_seconds},
+                {"prefill_dev_nodes", s.prefill_device_nodes},
+                {"prefill_dev_read_mib", s.prefill_device_read_mib},
+                {"prefill_dev_stall_s", s.prefill_device_stall_seconds},
+                {"prefill_dev_cache_mib", s.prefill_device_cache_mib},
                 {"n_prompt", s.n_prompt},
                 {"n_past", s.n_past},
                 {"cache_hit_pct", s.cache_hit_pct},
