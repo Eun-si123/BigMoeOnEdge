@@ -351,6 +351,34 @@ v8), with the host's results; OpenCL 1.6x, still the one armed for the prompt; t
 from the dequant path: each prompt matmul first writes the whole weight out as f16. That path keeps
 the op on the GPU; whether it is worth it is the planner's measurement, and here it is not.
 
+### APK v10 on the phone: the quantized matmul is created; Vulkan is still slower than the cores (2026-11-30)
+
+The full check: **1941 pipelines, 540 refused** (764 in v9, 957 in v8).
+
+| Pipeline | v9 | v10 |
+| --- | --- | --- |
+| `matmul_quant_*`, `matmul_id_subgroup_quant_*` (every q4_0..q6_K matmul, by expert too) | refused | **created** |
+| `mul_mat_vec_q4_k_*`, `_q5_k_*` (and by expert) | refused | refused |
+| IQ*, FP4, tq1_0/tq2_0, `quantize_q8_1_x4`, `lightning_indexer_*` (not rewritten) | refused | refused |
+
+- **The 8-bit finding holds for the matmul**: rewriting its decoders without 8-bit vectors, arrays
+  or phis is what made the phone's compiler create it. With v9 that makes every family the finding
+  predicted, and none it did not.
+- **The `[[unroll]]` hypothesis for q4_K/q5_K is refuted**: dropped, and both are still refused.
+  Something else in those two modules, which the type/opcode audit does not separate, is what the
+  compiler stops on. Until it is found, a q4_K/q5_K op that would take the mat-vec runs as the
+  (now created) matmul, as before.
+- **Speed**: Vulkan0 measured **0.3x** the cores on a prompt (Qwen3.6-35B-A3B Q4_K_M), with the
+  host's results: the quantized matmul runs, and on this driver it is slower than the CPU. OpenCL
+  measured 1.6x again. So far Qualcomm's own OpenCL kernels are the faster GPU path on this phone; ggml's
+  generic Vulkan matmul has no tuning for Adreno (no cooperative matrix or integer dot here, tile
+  sizes chosen for desktop GPUs). That is a measurement, not yet a limit: tile sizes and the
+  workgroup shape for Adreno are untried.
+- **No device was armed for the prompt** in this run (CPU for prompt and tokens; OpenCL "not used"),
+  where v9 armed OpenCL. The plan's device lines point at the prefill decision; its line in the
+  Decisions section says which of its branches fired (an earlier load that did not keep OpenCL,
+  memory, or a conflict). Not yet read.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):
