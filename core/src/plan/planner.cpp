@@ -2885,6 +2885,8 @@ std::string prefill_why_text(const std::string & why) {
     if (why == "no-room") return " (the last load's check found no room on it for the confirmation prefill)";
     if (why == "failed") return " (the last load's confirmation prefill on it failed)";
     if (why == "mismatch") return " (the last load's confirmation prefill on it did not match the host's)";
+    if (why == "layout")
+        return " (its backend lays this model's experts out so the expert arena cannot place one at a time)";
     return "";
 }
 
@@ -2904,11 +2906,13 @@ PrefillSurvey survey_prefill(const HardwareProfile & hw, const MeasuredKnobs & k
         if (knobs.prefill_refused(d.name)) {
             v.refused = &d;
             const MeasuredKnobs::PrefillWord & w = *knobs.prefill_word(d.name);
-            v.unweighed += "; " + d.name + " was not armed: " +
-                           (w.verdict < 0 ? "an earlier load of this model here handed it back, its check on this model "
-                                            "refused it"
-                                          : "earlier loads of this model here armed it and never kept it") +
-                           prefill_why_text(w.why);
+            v.unweighed +=
+                "; " + d.name + " was not armed: " +
+                (w.verdict < 0 ? (w.why == "layout" ? "an earlier load of this model here could not place its experts"
+                                                    : "an earlier load of this model here handed it back, its check "
+                                                      "on this model refused it")
+                               : "earlier loads of this model here armed it and never kept it") +
+                prefill_why_text(w.why);
             continue;
         }
         if (d.wide_matmul_gibs <= 0.0) {
@@ -4142,7 +4146,8 @@ thread_candidates(const HardwareProfile & hw, int incumbent, double min_win, std
     pool.erase(std::remove_if(pool.begin(), pool.end(),
                               [&](int n) {
                                   const double rate = swept_rate(hw, n);
-                                  const double wide_at = swept_rate(hw, incumbent, true), wide = swept_rate(hw, n, true);
+                                  const double wide_at = swept_rate(hw, incumbent, true),
+                                               wide = swept_rate(hw, n, true);
                                   const bool wide_wins = wide_at > 0.0 && wide >= wide_at * (1.0 + min_win);
                                   const bool answered = n > incumbent && at_incumbent > 0.0 && rate > 0.0 &&
                                                         rate < at_incumbent * (1.0 + min_win) && !wide_wins;

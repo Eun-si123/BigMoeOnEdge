@@ -92,7 +92,7 @@ bool parse_unviable(const std::string & s, MeasuredKnobs & r) {
 // codes below. Read after `prefill=` has named the device; an unknown code (a later engine's) is
 // read past.
 bool parse_prefill_why(const std::string & s, MeasuredKnobs & r) {
-    static const char * const codes[] = {"no-return", "missing", "open", "no-room", "failed", "mismatch"};
+    static const char * const codes[] = {"no-return", "missing", "open", "no-room", "failed", "mismatch", "layout"};
     size_t at = 0;
     while (at <= s.size()) {
         size_t end = s.find(',', at);

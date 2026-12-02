@@ -85,6 +85,8 @@ public:
     // The same bracket around a batch of embeddings (an image's tokens, media_input.h).
     int decode_ext(llama_context * ctx, llama_batch_ext * b);
 
+    // open() failed on the arena refusing the device's layout of the experts (DeviceExpertArena).
+    bool layout_refused() const { return arena_ && arena_->layout_refused(); }
     uint64_t arena_read_bytes() const { return arena_ ? arena_->read_bytes() : 0; }
     uint64_t arena_cache_bytes() const { return arena_ ? arena_->cache_bytes() : 0; }
     double arena_stall_seconds() const { return arena_ ? arena_->stall_seconds() : 0.0; }

@@ -186,7 +186,7 @@ struct RunSummary {
     double prefill_device_cache_mib = 0.0;
     // The prefill device this session was asked for at load (RunConfig::prefill), "" where none was;
     // and, where it was asked and the session does not hold it, why (MeasuredKnobs::PrefillWord::why:
-    // missing, open, no-room, failed, mismatch). With prefill_device_tokens 0 these say whether a
+    // missing, open, no-room, failed, mismatch, layout). With prefill_device_tokens 0 these say whether a
     // prompt stayed on the cores because no device was asked, or because the one asked was not kept.
     std::string prefill_device_asked;
     std::string prefill_device_lost;

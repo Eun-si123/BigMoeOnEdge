@@ -177,6 +177,7 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
         for (const ggml_tensor * v : variants[p]) {
             const size_t dev = ggml_backend_buft_get_alloc_size(buft, v);
             if (dev % (size_t) n_expert_ != 0 || dev / (size_t) n_expert_ < (size_t) v->nb[2]) {
+                layout_refused_ = true;
                 err = std::string("the device lays out ") + v->name +
                       " in a way the arena cannot address one expert at a time";
                 return false;
@@ -195,6 +196,7 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
                 const size_t one_size = ggml_backend_buft_get_alloc_size(buft, one);
                 ggml_free(c);
                 if (one_size > dev / (size_t) n_expert_) {
+                    layout_refused_ = true;
                     err = std::string("the device pads a single expert of ") + v->name +
                           " past its share of the whole tensor (" + std::to_string(one_size) + " against " +
                           std::to_string(dev / (size_t) n_expert_) +

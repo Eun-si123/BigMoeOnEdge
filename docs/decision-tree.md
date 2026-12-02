@@ -950,7 +950,8 @@ flowchart TD
 - condition: `if (v.n_accel == 0) {`
 - The first of these that applies decides:
   1. no device, or all broken → off;
-  2. refused for this model (it failed its check, or was armed unconfirmed twice) → off;
+  2. refused for this model (it failed its check, the arena refused its layout of the experts, or it
+     was armed unconfirmed twice) → off;
   3. wide matmuls unmeasured → off;
   4. wrong results → off;
   5. not 10% faster than the host on a long prompt (the layer timed 512 tokens wide, the
@@ -1673,7 +1674,8 @@ flowchart TD
 - code: `core/src/engine/session.cpp` · `Session::Impl::open_prefill_device`
 - condition: `if (!cfg.prefill.best_effort) return o.fail(perr);`
 - It fails to open:
-  - best-effort (the plan's) → handed back; prompts run on the CPU;
+  - best-effort (the plan's) → handed back; prompts run on the CPU; where the expert arena refused
+    the backend's layout of this model's experts, recorded as a refusal (`layout`), as a failed check is;
   - otherwise → the open fails.
 
 #### `open.prefill.layer-weights` — The layers' weights: per layer through the arena, or resident

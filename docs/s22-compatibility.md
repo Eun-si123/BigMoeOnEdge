@@ -522,6 +522,35 @@ Decode: 2.82 tok/s over 260 tokens and 2.57 over 835 (compute 0.26 s a token, fl
 0.07-0.08 s, hit 74.6-75.6%), against 5.3 expected at the 84% hit the plan credited. The 835-token
 answer re-read 75,213 experts (98 GiB read in total).
 
+### APK v14: why OpenCL does not open (2026-12-03)
+
+With OpenCL named by hand (a pinned device is not handed back), the load stopped with the cause:
+
+> prefill device GPUOpenCL expert arena: the device pads a single expert of blk.0.ffn_down_exps.weight
+> past its share of the whole tensor (590336 against 589826 bytes), so the arena cannot address one
+> expert at a time
+
+This is the limit `docs/npu-prefill.md` already records for OpenCL named by hand, now confirmed on
+the S22 and on this model. ggml-opencl's `get_alloc_size` adds 4 x the device alignment (4 x 128 =
+512 bytes) to every quantized tensor, room for its structure-of-arrays carve. One expert of
+`ffn_down_exps` (Q4_K, 512 x 2048) is 589824 bytes; the whole 256-expert tensor's share is 589826,
+a single expert's own allocation 590336. Every load the plan armed OpenCL failed here, so no prompt
+on this phone has run on OpenCL through the streamed path; the 1.2-1.7x the Devices screen showed
+is the probe's matmul on a resident tensor.
+
+The padding is the first of two obstacles. The second is the layout itself: with
+`GGML_OPENCL_SOA_Q` (the Adreno kernels need it), `set_tensor` accepts only a whole tensor
+(`offset == 0 && size == ggml_nbytes`) and splits it into component arrays (quants, scales,
+d/dmin), each across every expert. One expert is not a contiguous range of that layout, so writing
+experts one at a time, as the arena does, would put them where the kernel does not read them, even
+with the padding fixed. Using OpenCL for this model's prompts needs a fork commit that writes one
+expert into each component array at its offset (and a byte-identity gate for it), then the arena to
+write through it. Its ceiling here is the probe's 1.2-1.3x on the layer's matmul, of a prompt
+whose flash read is a third of its wall.
+
+The engine now records this failure as a refusal after one load (`prefill_why=GPUOpenCL:layout`),
+and the plan says why, instead of arming it again on the next load and after each new build.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):

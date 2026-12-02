@@ -552,6 +552,15 @@ int main() {
             check(wkept[0].prefill_word("HTP0")->why.empty() &&
                       format_measured_knobs(wkept).find("prefill_why=") == std::string::npos,
                   "record: a kept device carries no reason");
+            // A layout the arena cannot address is a verdict: one load refuses the device, and says why.
+            std::vector<MeasuredKnobs> lay = {armed};
+            MeasuredKnobs unplaced = armed;
+            unplaced.set_prefill_word({"HTP0", -1, 0, "layout"});
+            keep_measured_knobs(lay, unplaced);
+            std::vector<MeasuredKnobs> lback;
+            check(lay[0].prefill_refused("HTP0") && parse_measured_knobs(format_measured_knobs(lay), lback, err) &&
+                      lback[0].prefill_refused("HTP0") && lback[0].prefill_word("HTP0")->why == "layout",
+                  "record: a layout the arena refused keeps the device out after one load, and reads back");
             std::vector<MeasuredKnobs> junk;
             check(parse_measured_knobs("bmoe-measured-knobs 1\nhardware=h engine=e threads=4 prefill=HTP0:unconfirmed "
                                        "prefill_why=HTP0:later-word\n",

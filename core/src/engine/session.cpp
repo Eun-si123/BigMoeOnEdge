@@ -2235,6 +2235,12 @@ bool Session::Impl::open_prefill_device(Opening & o) {
     // dt:open.prefill.open
     if (!cfg.prefill.best_effort) return o.fail(perr);
     prefill_lost = "open";
+    // A layout the arena cannot address is the backend's with this model, every load alike: a
+    // verdict, as a failed check is, so the next plan does not arm it again.
+    if (prefill->layout_refused()) {
+        prefill_lost = "layout";
+        prefill_check_refused = true;
+    }
     hand_back_prefill(perr);
     return true;
 }

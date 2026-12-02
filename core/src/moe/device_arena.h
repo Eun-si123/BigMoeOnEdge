@@ -83,6 +83,10 @@ public:
     void release();
     bool slots_held() const { return ctx_ != nullptr; }
     bool on_demand() const { return on_demand_; }
+    // init() refused the device's layout of this model's experts: it cannot place one expert at a
+    // time in a slot. A property of the backend and the model, not of the moment: no later load
+    // of the same pair opens either.
+    bool layout_refused() const { return layout_refused_; }
 
     // Also carry each layer's non-expert weights through two slots. `per_layer[il]` lists layer il's
     // weights (host resident, contiguous); layers may differ in what they hold. Call after init.
@@ -248,6 +252,7 @@ private:
     std::vector<Twin> twins_[max_slots][ExpertLayout::max_slots];
     size_t slot_bytes_ = 0;
     // The slots' layout, kept so they can be built again (build_slots): what init worked out once.
+    bool layout_refused_ = false;
     bool on_demand_ = false;
     ggml_backend_dev_t dev_ = nullptr;
     ggml_backend_buffer_type_t buft_ = nullptr;
