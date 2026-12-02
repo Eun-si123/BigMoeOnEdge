@@ -289,7 +289,9 @@ measurement instead of a guess ([measured-planning.md](measured-planning.md#step
   margin over it: the sweep ran it with every core to itself, a decode runs it beside the expert
   reads, so a count that could not win alone cannot win there (on a phone, eight threads against
   four, every core, decoded each token about twenty times slower). A count below the incumbent is
-  still tried: what the reads take from the cores is what the sweep cannot see. `--trial-overlap` tries the other overlap setting. Once the cache's hit rate has
+  still tried: what the reads take from the cores is what the sweep cannot see. A count the sweep at
+  a prompt's width (below) found faster by the margin is still tried too, since a decode's attention
+  is compute that the one-token sweep does not see. `--trial-overlap` tries the other overlap setting. Once the cache's hit rate has
   settled (two windows in a row within two points), decode windows of `--trial-window` tokens
   (default 8) alternate incumbent, candidate, incumbent, every candidate window between two of the
   incumbent's, three rounds a candidate, on the user's own answer. A candidate wins only if it
@@ -1167,6 +1169,13 @@ was true.
 The probe it lacked now exists, twice over: a GEMV sweep in the model's own format sets the count on
 a first load, and where a front-end keeps the verdict the first answer measures the class boundaries
 against it on the model itself ([Lossless knobs measured on the first answer](#lossless-knobs-measured-on-the-first-answer)).
+
+A prompt is a different load: bound by compute where the one-token GEMV is bound by memory. The same
+ladder runs again on a matmul at a prompt's width, and its winner is the prefill's count
+(`--threads-batch`, `plan.threads.prefill`); the host's wide rate a prefill device is weighed against
+is measured at that count too. Before it, the prefill used the decode's count: on a phone with eight
+cores the memory-bound sweep chose two, and a 1910-token prompt prefilled on those two at 9 tokens a
+second, its process CPU exactly twice its wall time.
 
 ## Where a rule is still cruder than the fact it stands in for
 

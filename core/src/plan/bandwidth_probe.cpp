@@ -327,6 +327,23 @@ void probe_bandwidth(HardwareProfile & hw, const ModelProfile & model) {
             hw.host_bandwidth_gibs = std::max(hw.host_bandwidth_gibs, best_rate);
             d.memory_bandwidth_gibs = hw.host_bandwidth_gibs;
         }
+        // And at a prompt's width, which is bound by compute instead: the count a prefill on the
+        // host runs with (RunConfig::n_threads_batch), and the count the host's wide rate is
+        // measured at below, so a device is weighed against the host a prompt would really meet.
+        Probe wide_sweep;
+        if (build_probe(wide_sweep, probe.type, k_wide_rows, k_wide_batch)) {
+            double best_wide = 0.0;
+            uint32_t best_w = 0;
+            for (int t : thread_ladder(hw.n_cores)) {
+                const RunResult r = run_gemv(dev, wide_sweep, t, false);
+                if (r.ok) hw.batch_thread_rates.push_back({(uint32_t) t, r.gibs});
+                if (r.ok && r.gibs > best_wide * 1.02) {
+                    best_wide = r.gibs;
+                    best_w = (uint32_t) t;
+                }
+            }
+            hw.best_batch_threads = best_w;
+        }
         break;
     }
 
@@ -397,7 +414,7 @@ void probe_bandwidth(HardwareProfile & hw, const ModelProfile & model) {
             if (!d.is_cpu) continue;
             ggml_backend_dev_t dev = ggml_backend_dev_by_name(d.name.c_str());
             if (!dev) continue;
-            const RunResult r = run_gemv(dev, wide, (int) hw.best_threads, false);
+            const RunResult r = run_gemv(dev, wide, detail::host_wide_threads(hw), false);
             if (!r.ok) break;
             wide_ref = r.out;
             d.wide_matmul_gibs = r.gibs;

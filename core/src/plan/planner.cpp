@@ -4093,9 +4093,10 @@ void note_overlap(Planning & s) {
                flag_spelling("overlap", "true"));
 }
 
-// The rate the thread sweep measured at `n` threads, 0 when it did not ask that count.
-double swept_rate(const HardwareProfile & hw, int n) {
-    for (const HardwareProfile::ThreadRate & r : hw.thread_rates)
+// The rate the thread sweep measured at `n` threads, 0 when it did not ask that count; with `wide`,
+// the sweep at a prompt's width.
+double swept_rate(const HardwareProfile & hw, int n, bool wide = false) {
+    for (const HardwareProfile::ThreadRate & r : wide ? hw.batch_thread_rates : hw.thread_rates)
         if ((int) r.threads == n) return r.gibs;
     return 0.0;
 }
@@ -4112,6 +4113,11 @@ double swept_rate(const HardwareProfile & hw, int n) {
 // phone: eight threads against four, every core, ran each decoded token about twenty times slower.
 // A count below the incumbent stays: what the reads take from the cores is what the sweep cannot see,
 // and leaving them cores is what such a count tries. `skipped` gets the counts left out.
+//
+// The sweep that answers is the memory-bound one, and a decode is not only that: its attention grows
+// with the context and is compute. A count the sweep at a prompt's width found faster by the margin
+// is still tried. Measured on a phone: two threads against four short of the margin one token wide,
+// and the decode's compute residual 73% of each token at 2-4k context, 0.28 to 0.37 s of it.
 std::vector<int>
 thread_candidates(const HardwareProfile & hw, int incumbent, double min_win, std::vector<int> & skipped) {
     std::vector<int> pool;
@@ -4136,8 +4142,10 @@ thread_candidates(const HardwareProfile & hw, int incumbent, double min_win, std
     pool.erase(std::remove_if(pool.begin(), pool.end(),
                               [&](int n) {
                                   const double rate = swept_rate(hw, n);
+                                  const double wide_at = swept_rate(hw, incumbent, true), wide = swept_rate(hw, n, true);
+                                  const bool wide_wins = wide_at > 0.0 && wide >= wide_at * (1.0 + min_win);
                                   const bool answered = n > incumbent && at_incumbent > 0.0 && rate > 0.0 &&
-                                                        rate < at_incumbent * (1.0 + min_win);
+                                                        rate < at_incumbent * (1.0 + min_win) && !wide_wins;
                                   if (answered) skipped.push_back(n);
                                   return answered;
                               }),
@@ -4163,7 +4171,9 @@ void apply_measured_threads(Planning & s, int would_have) {
     const MeasuredKnobs & mk = s.model.knobs;
     c.n_threads = mk.threads;
     std::string prefill;
-    if (c.n_threads_batch == 0 && would_have != mk.threads && !s.req.is_pinned("threads-batch")) {
+    // Where the prompt's width was swept, its own count follows (choose_prefill_threads).
+    if (c.n_threads_batch == 0 && would_have != mk.threads && !s.req.is_pinned("threads-batch") &&
+        s.hw.best_batch_threads == 0) {
         c.n_threads_batch = would_have;
         prefill = "; prefill keeps " + u64s((uint64_t) would_have) + ", which the trial did not measure";
     }
@@ -4234,17 +4244,48 @@ void arm_thread_trial(Planning & s) {
 // a probe this does not have. The same applies to prefill: it is compute-bound and plausibly wants
 // every core, and "plausibly" is exactly what this planner does not ship.
 void choose_threads_unmeasured(Planning & s);
+void choose_prefill_threads(Planning & s);
 void choose_threads(Planning & s) {
     const HardwareProfile & hw = s.hw;
     RunConfig & c = s.p.config;
-    if (s.req.is_pinned("threads")) return;
+    if (s.req.is_pinned("threads")) {
+        choose_prefill_threads(s);
+        return;
+    }
     // dt:plan.threads
     if (s.model.knobs.threads > 0) {
         apply_measured_threads(s, hw.best_threads > 0 ? (int) hw.best_threads : c.n_threads);
-        return;
+    } else {
+        choose_threads_unmeasured(s);
+        arm_thread_trial(s);
     }
-    choose_threads_unmeasured(s);
-    arm_thread_trial(s);
+    choose_prefill_threads(s);
+}
+
+// The prefill's own count, from the sweep at a prompt's width (HardwareProfile::best_batch_threads):
+// a prompt is bound by compute, a streamed decode by memory and flash, and one count for both left a
+// phone's eight cores reading a 1910-token prompt on two, at 9 tokens a second. The host's wide rate,
+// which a prefill device is weighed against, was measured at this count too (host_wide_threads).
+void choose_prefill_threads(Planning & s) {
+    const HardwareProfile & hw = s.hw;
+    RunConfig & c = s.p.config;
+    // dt:plan.threads.prefill
+    if (s.req.is_pinned("threads-batch") || hw.best_batch_threads == 0) return;
+    const int n = (int) hw.best_batch_threads;
+    std::string rungs;
+    for (const HardwareProfile::ThreadRate & r : hw.batch_thread_rates) {
+        char b[48];
+        std::snprintf(b, sizeof(b), "%s%u at %.1f GiB/s", rungs.empty() ? "" : ", ", r.threads, r.gibs);
+        rungs += b;
+    }
+    c.n_threads_batch = n == c.n_threads ? 0 : n;
+    s.note("threads-batch", u64s((uint64_t) n), Source::Measured,
+           "Prompts are read with " + u64s((uint64_t) n) + " threads: the fastest count at a prompt's width.",
+           "swept over the thread counts this machine has, on a matmul " + u64s(hw.wide_batch ? hw.wide_batch : 0) +
+               " tokens wide in this model's format (" + rungs +
+               "): a prompt is bound by compute where a decode is bound by memory, so its count is asked "
+               "separately from the decode's " +
+               u64s((uint64_t) c.n_threads));
 }
 
 void choose_threads_unmeasured(Planning & s) {

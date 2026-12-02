@@ -24,6 +24,14 @@ namespace bmoe::detail {
 // faster there end to end, and the plan had kept it on the cores.
 constexpr int64_t k_wide_batch = PlannerPolicy::ubatch_min_default;
 
+// The thread count the host's wide rate is measured at: the one a prefill on the host runs with
+// (HardwareProfile::best_batch_threads), or the decode's where that was not swept. A device weighed
+// against the host at fewer threads than a prompt would use is weighed against a host slower than
+// the one it would replace.
+inline int host_wide_threads(const HardwareProfile & hw) {
+    return (int) (hw.best_batch_threads > 0 ? hw.best_batch_threads : hw.best_threads);
+}
+
 // How long one sample must last, and the cap that keeps a slow device from turning a probe into a
 // benchmark. Sized by DURATION rather than by a repetition count: a fixed count makes the sample
 // shorter as the machine gets faster, and a two-millisecond sample on a general-purpose OS reports

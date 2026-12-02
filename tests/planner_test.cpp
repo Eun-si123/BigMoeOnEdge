@@ -3326,6 +3326,30 @@ int main() {
             check(r.config.trial.threads.empty() && n && n->value == "none" && n->source == Source::Measured,
                   "sweep answered: with every candidate answered no thread trial is armed, and the plan says so",
                   n ? n->value : "none");
+
+            // At a prompt's width 8 wins past the margin: a decode's attention is compute, so the
+            // memory-bound answer alone does not settle it, and the trial asks.
+            alike.batch_thread_rates = {{1, 60.0}, {2, 118.0}, {4, 230.0}, {8, 400.0}};
+            alike.best_batch_threads = 8;
+            const Plan w = plan_run(base_cfg(), alike, model, on);
+            check(w.config.trial.threads == std::vector<int>({8}),
+                  "sweep answered one token wide, not at a prompt's width: the count is still tried");
+            // And the prompt reads with the wide sweep's count, said as measured.
+            const Decision * b = find(w, "threads-batch");
+            check(w.config.n_threads_batch == 8 && b && b->source == Source::Measured &&
+                      w.to_flags().find("--threads-batch 8") != std::string::npos,
+                  "prefill threads: the sweep at a prompt's width sets them", w.to_flags());
+            // Equal to the decode's count: left at 0, which means the same.
+            alike.best_batch_threads = 4;
+            const Plan e = plan_run(base_cfg(), alike, model, on);
+            check(e.config.n_threads_batch == 0, "prefill threads: the decode's count is not repeated");
+            // Pinned: left alone.
+            RunConfig pinned = base_cfg();
+            pinned.n_threads_batch = 3;
+            PlanRequest pin = on;
+            pin.pinned.push_back("threads-batch");
+            const Plan f = plan_run(pinned, alike, model, pin);
+            check(f.config.n_threads_batch == 3 && !find(f, "threads-batch"), "prefill threads: a pinned count stands");
         }
 
         // A stored verdict: applied, stated as measured on this model, and nothing is measured again.

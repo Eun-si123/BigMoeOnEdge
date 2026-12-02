@@ -382,6 +382,14 @@ struct HardwareProfile {
     };
     std::vector<ThreadRate> thread_rates;
 
+    // The same question at a prompt's width: the count that reached the highest rate on a matmul
+    // `wide_batch` tokens wide in this model's format, 0 when unmeasured, and every rung it asked.
+    // A prompt is bound by compute where a one-token decode is bound by memory, so the two answers
+    // differ: on a phone with eight cores the memory-bound sweep stopped at two, and a 1910-token
+    // prompt prefilled on those two at 9 tokens a second (process CPU exactly twice the wall).
+    uint32_t best_batch_threads = 0;
+    std::vector<ThreadRate> batch_thread_rates;
+
     // How fast the HOST consumes weight bytes in THIS MODEL's own format, in GiB/s, 0 when
     // unmeasured. Not raw memory bandwidth, and the difference is the point: a quantized matmul
     // carries dequantisation work per byte, so it reaches a different rate and scales differently

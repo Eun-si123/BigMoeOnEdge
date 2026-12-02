@@ -441,6 +441,34 @@ figure a tuning decision needs, from the device; nothing is changed by it yet.
   The rest of a prompt (what runs on the cores beside it, the weights copied to the device for the
   pass, the streamed experts) is where the difference goes, and that is the next thing to measure.
 
+### APK v12 on the phone: where a prompt and a token go (2026-12-02)
+
+Three answers' figures (Qwen3.6-35B-A3B Q4_K_M, "Copy figures"):
+
+| Prompt tokens | Prefill s | tok/s | CPU s / wall s | Device tokens | Read MiB |
+| --- | --- | --- | --- | --- | --- |
+| 1910 | 210.6 | 9.1 | 418.7 / 210.6 | 0 | 14 365 |
+| 375 | 59.6 | 6.3 | 122.0 / 59.6 | 0 | 13 335 |
+| 948 | 162.2 | 5.8 | 330.2 / 162.2 | 0 | 19 165 |
+
+| Answer tokens | context | tok/s | compute s/tok | stall s/tok | mgmt s/tok | majflt/tok | hit % |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 260 | 2 170 | 2.63 | 0.278 | 0.079 | 0.023 | 2.4 | 74.4 |
+| 835 | 3 116 | 2.08 | 0.336 | 0.105 | 0.040 | 4.6 | 76.3 |
+| 833 | 4 058 | 1.79 | 0.372 | 0.121 | 0.066 | 3.0 | 72.1 |
+
+- **The prompt never reached OpenCL**: `prefill_dev_tokens` and `prefill_dev_nodes` are 0 in all three,
+  though the plan screen showed OpenCL for prompts. Every prompt ran on the CPU, and on **two
+  threads**: process CPU is twice the wall each time. The thread count was the decode's, from a sweep
+  of a one-token (memory-bound) matmul that found 4 no better than 2. A prompt is compute: the sweep
+  now runs at a prompt's width too and its winner reads prompts (`--threads-batch`). Why the prompts
+  did not run on OpenCL is open: the plan's `prefill-device` line now says why a device was not kept.
+- **Decode**: 380-560 ms a token against the plan's 169. Most of it is the compute residual
+  (0.28-0.37 s, 73%) on two threads, growing with the context (attention); then flash (stall
+  0.08-0.12 s) at a 72-76% hit rate where the plan credited 87% from 34 recorded tokens. The thread
+  trial had only tried 1 against 2: a count the one-token sweep rejected is now tried when the sweep
+  at a prompt's width finds it faster.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):

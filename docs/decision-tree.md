@@ -578,6 +578,7 @@ flowchart TD
     plan_overlap_prompts["<b>plan.overlap.prompts</b><br/>Overlap would keep prompts off the device"]
     plan_threads["<b>plan.threads</b><br/>Threads"]
     plan_threads_trial["<b>plan.threads.trial</b><br/>Time other thread counts on this load"]
+    plan_threads_prefill["<b>plan.threads.prefill</b><br/>Prefill threads"]
     plan_give_way -->|"cache under one cycle"| plan_give_way_checkpoints
     plan_give_way -->|"still under one cycle"| plan_give_way_ctx
     plan_tier -->|"a device qualifies"| plan_tier_rates
@@ -593,6 +594,7 @@ flowchart TD
     plan_dense -->|"Pinned candidate"| plan_dense_settle
     plan_overlap -->|"not pinned"| plan_overlap_prompts
     plan_threads -->|"unmeasured"| plan_threads_trial
+    plan_threads -->|"always"| plan_threads_prefill
     plan_facts_isolated -.-> plan_facts_routing
     plan_facts_routing -.-> plan_facts_knobs
     plan_facts_knobs -.-> plan_facts_gate
@@ -1106,7 +1108,17 @@ flowchart TD
 - code: `core/src/plan/planner.cpp` · `arm_thread_trial`
 - condition: `if (!s.req.measure_knobs || s.req.is_pinned("trial-threads") || !c.trial.threads.empty()) return;`
 - Up to 2 candidates nearest the incumbent, from the core classes' running sums. Candidates the
-  sweep already answered are left out.
+  sweep already answered are left out, unless the sweep at a prompt's width found them faster by the
+  margin (a decode's attention is compute).
+
+#### `plan.threads.prefill` — Prefill threads
+- parent: `plan.threads`
+- when: always
+- code: `core/src/plan/planner.cpp` · `choose_prefill_threads`
+- condition: `if (s.req.is_pinned("threads-batch") || hw.best_batch_threads == 0) return;`
+- the sweep at a prompt's width (`best_batch_threads`) → the prefill's count (`n_threads_batch`), 0
+  where it equals the decode's. The host's wide rate a prefill device is weighed against is measured
+  at the same count.
 
 ## open — loading a model
 
