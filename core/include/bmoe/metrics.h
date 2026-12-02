@@ -184,6 +184,12 @@ struct RunSummary {
     // What the arena copied from the expert cache instead of reading it (PrefillDeviceConfig::
     // from_cache): the experts a device prefill did NOT read from flash. Zero without an arena.
     double prefill_device_cache_mib = 0.0;
+    // The prefill device this session was asked for at load (RunConfig::prefill), "" where none was;
+    // and, where it was asked and the session does not hold it, why (MeasuredKnobs::PrefillWord::why:
+    // missing, open, no-room, failed, mismatch). With prefill_device_tokens 0 these say whether a
+    // prompt stayed on the cores because no device was asked, or because the one asked was not kept.
+    std::string prefill_device_asked;
+    std::string prefill_device_lost;
 
     // MoE streaming totals (zero when streaming is off), except moe_compute_s_per_token: the residual
     // of the wall once the flash and cache terms are taken out, which with nothing streamed is the

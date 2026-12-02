@@ -400,6 +400,7 @@ struct Session::Impl {
     std::unique_ptr<detail::PrefillPath> prefill;
     bool prefill_check_refused = false; // its check on this model refused it (confirm_prefill_device)
     std::string prefill_lost;           // why it was not kept, as a MeasuredKnobs::PrefillWord::why code
+    std::string prefill_asked;          // the prefill device the load was asked for, "" where none
 
     // Where the next graph actually goes: a device with no room right now leaves it on the host.
     bool place_prefill(bool on_device, bool hold_slots = false) {
@@ -2983,6 +2984,7 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     const auto t_load0 = clock_t_::now();
     Impl::Opening o{cfg, error, route_trace, compute_trace, io_trace};
 
+    im.prefill_asked = cfg.prefill.device;
     // The order is load-bearing; each step's comment says what it needs from the ones before.
     if (!im.load_model(o)) return nullptr;
     detail::log_memory_snapshot("model-loaded");
@@ -4232,6 +4234,8 @@ struct Session::Impl::Turn {
         s.prefill_seconds = prefill_seconds;
         s.prefill_device_tokens = prefill_device_tokens;
         s.prefill_device_nodes = prefill_device_nodes;
+        s.prefill_device_asked = im.prefill_asked;
+        s.prefill_device_lost = im.prefill || im.prefill_asked.empty() ? std::string() : im.prefill_lost;
         if (im.prefill) {
             s.prefill_device_read_mib = (double) (im.prefill->arena_read_bytes() - arena_read0) / (1024.0 * 1024.0);
             s.prefill_device_stall_seconds = im.prefill->arena_stall_seconds() - arena_stall0;

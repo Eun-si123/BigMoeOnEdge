@@ -207,6 +207,8 @@ json summary_json(const RunSummary & s, bool cancelled) {
                 {"prefill_dev_read_mib", s.prefill_device_read_mib},
                 {"prefill_dev_stall_s", s.prefill_device_stall_seconds},
                 {"prefill_dev_cache_mib", s.prefill_device_cache_mib},
+                {"prefill_dev_asked", s.prefill_device_asked},
+                {"prefill_dev_lost", s.prefill_device_lost},
                 {"n_prompt", s.n_prompt},
                 {"n_past", s.n_past},
                 {"cache_hit_pct", s.cache_hit_pct},
