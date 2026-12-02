@@ -469,6 +469,31 @@ Three answers' figures (Qwen3.6-35B-A3B Q4_K_M, "Copy figures"):
   trial had only tried 1 against 2: a count the one-token sweep rejected is now tried when the sweep
   at a prompt's width finds it faster.
 
+### APK v13 on the phone: prompts on eight threads; no prefill device asked (2026-12-03)
+
+The plan applied `--threads 2 --threads-batch 8` (the sweep at a prompt's width chose 8), and the
+same three requests as v12:
+
+| Prompt tokens | v12 (2 threads) | v13 (8 threads) | CPU s / wall s (v13) |
+| --- | --- | --- | --- |
+| 1910 | 210.6 s, 9.1 tok/s | **163.9 s, 11.7 tok/s** (+28%) | 624.8 / 163.9 (3.8 cores) |
+| 375 | 59.6 s, 6.3 tok/s | **44.3 s, 8.5 tok/s** (+34%) | 154.9 / 44.3 |
+| 948 | 162.2 s, 5.8 tok/s | **106.5 s, 8.9 tok/s** (+52%) | 403.6 / 106.5 |
+
+Eight threads keep 3.8 cores busy, not 8: the four little cores add little and wait at each barrier.
+The sweep measured 8 fastest all the same.
+
+Decode did not move (2.31, 2.06, 1.94 tok/s; compute 0.30-0.34 s a token, stall 0.09-0.11 s, hit
+71-75%). The first answer of a load runs the thread trial, so its verdict is the next load's to apply.
+
+**The prefill device**: `prefill_dev_asked` is empty in all three. This load was not asked for a
+prefill device at all ("Compute devices: CPU only", and no prefill device among the plan's changed
+settings), unlike v11, whose plan armed OpenCL. The likely cause is this change itself: the host's
+wide rate a device is weighed against is now taken at 8 threads, and OpenCL's whole-layer rate on
+this MoE (512 tokens spread over 256 experts, a few tokens each) may no longer clear the margin. The
+single dense matmul in the report (OpenCL 4.1x the cores) is not that shape. The plan's
+`prefill-device` line names the ratio.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):
