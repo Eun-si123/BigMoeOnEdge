@@ -401,6 +401,7 @@ struct Session::Impl {
     bool prefill_check_refused = false; // its check on this model refused it (confirm_prefill_device)
     std::string prefill_lost;           // why it was not kept, as a MeasuredKnobs::PrefillWord::why code
     std::string prefill_asked;          // the prefill device the load was asked for, "" where none
+    std::string prefill_lost_why;       // the message behind prefill_lost, as logged
 
     // Where the next graph actually goes: a device with no room right now leaves it on the host.
     bool place_prefill(bool on_device, bool hold_slots = false) {
@@ -1109,6 +1110,7 @@ bool Session::Impl::load_model(Opening & o, llama_model ** reference) {
             log_printf(LogLevel::Warn, "%s; prefill stays on the CPU", derr.c_str());
             this->cfg.prefill.device.clear();
             prefill_lost = "missing";
+            prefill_lost_why = derr;
         }
     }
     // dt:open.load.drop-unmappable
@@ -2242,6 +2244,7 @@ bool Session::Impl::open_prefill_device(Opening & o) {
 // session a run without the flag would have had.
 void Session::Impl::hand_back_prefill(const std::string & why) {
     log_printf(LogLevel::Warn, "%s; prefill stays on the CPU", why.c_str());
+    prefill_lost_why = why;
     hook->set_device_arena(nullptr);
     hook->count_device_nodes(false);
     prefill.reset();
@@ -3026,8 +3029,11 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     // that counts as one more load that did not keep it, not as a refusal.
     // dt:open.prefill-record
     if (!cfg.prefill.device.empty())
-        im.trials.result.set_prefill_word({cfg.prefill.device, im.prefill ? 1 : im.prefill_check_refused ? -1 : 0, 0,
-                                           im.prefill ? std::string() : im.prefill_lost});
+        im.trials.result.set_prefill_word({cfg.prefill.device,
+                                           im.prefill                 ? 1
+                                           : im.prefill_check_refused ? -1
+                                                                      : 0,
+                                           0, im.prefill ? std::string() : im.prefill_lost});
     im.describe_run(o);
     im.warn_about_load(cfg);
 
@@ -4236,6 +4242,7 @@ struct Session::Impl::Turn {
         s.prefill_device_nodes = prefill_device_nodes;
         s.prefill_device_asked = im.prefill_asked;
         s.prefill_device_lost = im.prefill || im.prefill_asked.empty() ? std::string() : im.prefill_lost;
+        s.prefill_device_lost_why = s.prefill_device_lost.empty() ? std::string() : im.prefill_lost_why;
         if (im.prefill) {
             s.prefill_device_read_mib = (double) (im.prefill->arena_read_bytes() - arena_read0) / (1024.0 * 1024.0);
             s.prefill_device_stall_seconds = im.prefill->arena_stall_seconds() - arena_stall0;

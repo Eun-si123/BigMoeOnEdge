@@ -229,7 +229,9 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
     for (const std::string & sp : shard_paths) {
         readers_.push_back(std::unique_ptr<FileReader>(new FileReader()));
         if (!readers_.back()->open(sp, threads, direct, (size_t) max_nb2)) {
-            err = "cannot open " + sp;
+            // The file's name, not its path: this message reaches reports copied off the device.
+            const size_t slash = sp.find_last_of("/\\");
+            err = "cannot open " + (slash == std::string::npos ? sp : sp.substr(slash + 1));
             return false;
         }
         stage_align = std::max(stage_align, readers_.back()->buffer_align());

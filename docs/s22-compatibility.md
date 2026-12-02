@@ -494,6 +494,34 @@ this MoE (512 tokens spread over 256 experts, a few tokens each) may no longer c
 single dense matmul in the report (OpenCL 4.1x the cores) is not that shape. The plan's
 `prefill-device` line names the ratio.
 
+### APK v13, a later load: OpenCL armed, then lost at open (2026-12-03)
+
+Reloaded, the plan measured OpenCL at 1.3x the host on this model's 512-token matmul and armed it
+(351 MiB of device memory plus 864 MiB of expert slots lent by the cache during a prompt). The
+prefill threads came out at 4, not 8, and the decode trial set 1 and 3 against 2. One sweep at load
+decides each of these, and two loads of the same model on the same phone gave different answers.
+The v13 note above ("the likely cause is the margin") is therefore not supported: this load cleared
+the margin.
+
+Both answers of this load report `prefill_dev_asked` GPUOpenCL and `prefill_dev_lost` **open**: the
+device was asked for and did not open, so every prompt ran on the cores (`prefill_dev_tokens` 0).
+Opening the path takes, in order, the layer weights' and model state's device allocations, the
+expert arena (slots, file readers, staging), the dense arena, and one device-placed reservation
+decode; the summary did not say which one failed. Earlier loads that "armed it and never kept it"
+are most likely this same failure. `prefill_dev_lost_why` now carries the logged message.
+
+| Prompt tokens | v13 first load (8 threads) | this load (4 threads) |
+| --- | --- | --- |
+| 1910 | 163.9 s, 11.7 tok/s | **143.5 s, 13.3 tok/s**, CPU s 546.0 |
+| 375 | 44.3 s, 8.5 tok/s | **40.4 s, 9.3 tok/s**, CPU s 137.3 |
+
+Four threads were faster than eight on both prompts with less CPU time, which agrees with the 3.8
+busy cores above. Thermal state differed between the runs, so this is one comparison, not a verdict.
+
+Decode: 2.82 tok/s over 260 tokens and 2.57 over 835 (compute 0.26 s a token, flash wait
+0.07-0.08 s, hit 74.6-75.6%), against 5.3 expected at the 84% hit the plan credited. The 835-token
+answer re-read 75,213 experts (98 GiB read in total).
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):

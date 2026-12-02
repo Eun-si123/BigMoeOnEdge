@@ -190,6 +190,9 @@ struct RunSummary {
     // prompt stayed on the cores because no device was asked, or because the one asked was not kept.
     std::string prefill_device_asked;
     std::string prefill_device_lost;
+    // The message behind prefill_device_lost, as the load logged it (which allocation or step failed),
+    // so a report copied off a phone says it without the log. Names tensors and devices, not paths.
+    std::string prefill_device_lost_why;
 
     // MoE streaming totals (zero when streaming is off), except moe_compute_s_per_token: the residual
     // of the wall once the flash and cache terms are taken out, which with nothing streamed is the
