@@ -100,8 +100,10 @@ So the plan refuses OpenCL on correctness whatever its speed, finds Vulkan no fa
 cores, and arms the NPU where the ledger has room: it did at a 4096 context with 4.3 GB
 available, and refused it on memory at a 20000 context. Forced by hand, a 1727-token prompt
 prefilled in 85 s on Vulkan in fp32 against 65 s on four cores, and the fp16 Vulkan prefill
-produced text that was not text. OpenCL named by hand is refused by the arena: the backend pads
-every quantized tensor's allocation, so one expert does not fit its share of the slot. What the
+produced text that was not text. OpenCL named by hand was refused by the arena: the backend pads
+every quantized tensor's allocation, so one expert does not fit its share of the slot. Such a
+device now opens with no expert slots: the layers' other matrices ride the dense slots and the
+experts' matmuls stay on the CPU (`open.prefill.host-experts`). What the
 GPU buys on this phone is nothing yet; what the run bought is that the rule said so before a user
 did. The load with the NPU armed then ended in the allocator, twice, before the first token
 ([#264](https://github.com/Helldez/BigMoeOnEdge/issues/264), since fixed): the NPU figure above is

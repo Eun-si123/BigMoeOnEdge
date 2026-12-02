@@ -1556,10 +1556,11 @@ int main(int argc, char ** argv) {
                 int cache_mb;
                 int loaders; // the arena's loader threads (--prefill-loaders), not the decode lanes
                 int delay_us;
-                bool routed = false;    // read only routed experts (PrefillDeviceConfig::routed)
-                bool sabotage = false;  // routed, with the routing-node reads skipped: must be caught
-                int slots = 2;          // expert slots on the device (PrefillDeviceConfig::slots)
-                bool on_demand = false; // slots built per prefill, their memory the cache's otherwise
+                bool routed = false;       // read only routed experts (PrefillDeviceConfig::routed)
+                bool sabotage = false;     // routed, with the routing-node reads skipped: must be caught
+                int slots = 2;             // expert slots on the device (PrefillDeviceConfig::slots)
+                bool on_demand = false;    // slots built per prefill, their memory the cache's otherwise
+                bool host_experts = false; // no expert slots: the experts' matmuls stay on the CPU
             };
             const Variant variants[] = {
                 {"G17a arena, cache off, 4 loaders", 0, 4, 0},
@@ -1583,6 +1584,12 @@ int main(int argc, char ** argv) {
                 {"G17i arena, slots on demand, small forced cache", 2, 4, 0, false, false, 2, true},
                 {"G17i arena routed, one slot on demand, small forced cache", 2, 4, 0, true, false, 1, true},
                 {"G17i arena routed, slots on demand, sabotaged", 0, 4, 0, true, true, 2, true},
+                // Experts left on the host (a device whose layout the slots cannot address): the
+                // device computes the layers' other matrices from the dense slots, the streamer serves
+                // the experts to the CPU in the same graph, and the arena reads no expert at all.
+                {"G17j arena, experts on the host, cache off", 0, 4, 0, false, false, 2, false, true},
+                {"G17j arena, experts on the host, small forced cache", 2, 4, 0, false, false, 2, false, true},
+                {"G17j arena, experts on the host, slowed loader", 0, 1, 20000, false, false, 2, false, true},
             };
             // Greedy text alone is a weak witness here: on the tiny model a slot holding the wrong
             // layer's experts can still produce the same few tokens (measured, with the barrier
@@ -1609,6 +1616,7 @@ int main(int argc, char ** argv) {
                 c.prefill.test_routed_skip_demand = v.sabotage;
                 c.prefill.slots = v.slots;
                 c.prefill.slots_on_demand = v.on_demand;
+                c.prefill.test_host_experts = v.host_experts;
                 std::unique_ptr<Session> vs = Session::open(session_config_from(c), open_err);
                 if (!vs && v.sabotage) {
                     // The load's own comparison with the host refused the device: caught, and sooner.
@@ -1644,12 +1652,25 @@ int main(int argc, char ** argv) {
                 // (PrefillDeviceConfig::from_cache): the same bytes whichever way they came.
                 const double cached = rr.summary.prefill_device_cache_mib;
                 const double mib = rr.summary.prefill_device_read_mib + cached;
-                if (arena_mib_ref < 0.0) arena_mib_ref = mib;
+                if (v.host_experts) {
+                    if (mib != 0.0 || rr.summary.prefill_device_nodes <= 0) {
+                        std::printf("[FAIL] %s: the arena read %.3f MiB of experts (expected none), the device "
+                                    "computed %lld nodes\n",
+                                    v.name, mib, rr.summary.prefill_device_nodes);
+                        ++fails;
+                    } else {
+                        std::printf("[PASS] %s: no expert read by the arena, the device computed %lld nodes\n", v.name,
+                                    rr.summary.prefill_device_nodes);
+                    }
+                }
+                if (arena_mib_ref < 0.0 && !v.host_experts) arena_mib_ref = mib;
                 const bool again = revisits && v.slots == 1;
                 const bool mib_ok = v.routed ? (mib > 0.0 && mib < arena_mib_ref)
                                     : again  ? mib > arena_mib_ref
                                              : mib == arena_mib_ref;
-                if (mib <= 0.0 || !mib_ok || rr.summary.prefill_device_nodes <= 0) {
+                if (v.host_experts) {
+                    // checked above
+                } else if (mib <= 0.0 || !mib_ok || rr.summary.prefill_device_nodes <= 0) {
                     std::printf("[FAIL] %s: the arena read %.3f MiB (expected %.3f), the device computed %lld nodes\n",
                                 v.name, mib, arena_mib_ref, rr.summary.prefill_device_nodes);
                     ++fails;
@@ -1662,7 +1683,7 @@ int main(int argc, char ** argv) {
                 // load's confirmation pass filled it), so the cache path must have run: a copy that
                 // never happened would leave the identity above proving nothing about it. Slots on
                 // demand take their memory from the cache first, so there it may hold nothing.
-                if (v.cache_mb > 0 && !v.on_demand) {
+                if (v.cache_mb > 0 && !v.on_demand && !v.host_experts) {
                     if (cached <= 0.0) {
                         std::printf("[FAIL] %s: the arena copied nothing from the expert cache\n", v.name);
                         ++fails;

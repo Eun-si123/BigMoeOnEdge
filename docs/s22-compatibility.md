@@ -551,6 +551,27 @@ whose flash read is a third of its wall.
 The engine now records this failure as a refusal after one load (`prefill_why=GPUOpenCL:layout`),
 and the plan says why, instead of arming it again on the next load and after each new build.
 
+### OpenCL with the experts left on the CPU (2026-12-03)
+
+A third obstacle came out of the source: ggml-opencl declines `MUL_MAT_ID` for Q4_K, Q5_K and Q6_K
+except through its Adreno MoE kernels, and turns those off on A6x and A7x GPUs, whose compiler
+miscompiles their repack (`use_adreno_moe_kernels`). The S22's Adreno 730 is A7x, so OpenCL cannot
+compute this model's experts at all, whatever the arena does.
+
+What it can compute is the rest of each layer: the attention and linear-attention projections and
+the shared expert, the larger part of the arithmetic of a model with 8 of 256 small experts
+routed. The arena now opens without expert slots where it refuses the device's expert layout:
+those matrices ride the dense slots, the experts stay with the streamer and run on the CPU in the
+same graph, and the routing ids are copied from the device. On the host the mode gives the same
+text and the same perplexity, bit for bit, as an all-CPU run (gate G17j, four tiny models, loopback
+RPC device). The record of this model on the phone still refuses OpenCL from the two failed loads,
+so the device is named by hand to try it; a load that keeps it clears that.
+
+The expected gain is a guess until measured: the report's dense q4_K matmul ran at 4.1x the cores
+on OpenCL, and how much of the prompt's 136 s of compute moves depends on which other ops
+(linear-attention recurrence, norms) the backend takes and how often the graph crosses between
+the two.
+
 ### Vulkan 1.1 + KHR path (fork commit `8644cb849`)
 
 A device below 1.2 is driven through its extensions (`vk_pre12_features` in the fork):

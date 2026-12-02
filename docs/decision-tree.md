@@ -1199,6 +1199,7 @@ flowchart TD
     open_device_cache["<b>open.device-cache</b><br/>llama.cpp's MoE cache on the device"]
     open_prefill_open["<b>open.prefill.open</b><br/>Open the prefill device"]
     open_prefill_layer_weights["<b>open.prefill.layer-weights</b><br/>The layers' weights: per layer through the arena, or resident"]
+    open_prefill_host_experts["<b>open.prefill.host-experts</b><br/>The experts: in the device's slots, or left on the host"]
     open_prefill_slots["<b>open.prefill.slots</b><br/>Expert slots: held for the session or taken per prefill"]
     open_prefill_confirm["<b>open.prefill.confirm</b><br/>Check the prefill device's answers"]
     open_prefill_record["<b>open.prefill-record</b><br/>What came of the prefill device, for this model's record"]
@@ -1233,6 +1234,7 @@ flowchart TD
     open_host_buffer -->|"a device buffer"| open_host_buffer_room
     open_host_buffer_room -->|"fits"| open_host_buffer_register
     open_prefill_open -->|"opening"| open_prefill_layer_weights
+    open_prefill_open -->|"opening, streaming"| open_prefill_host_experts
     open_prefill_open -->|"opening"| open_prefill_slots
     open_prefill_open -->|"opened"| open_prefill_confirm
     open_entry -.-> open_load_cpu_only
@@ -1685,6 +1687,17 @@ flowchart TD
 - condition: `if (moe.enabled && hook.learned_layer_ends()) {`
 - Streaming, with layer ends learnt at capture → uploaded per layer through the arena.
 - Streaming without them → resident on the device.
+
+#### `open.prefill.host-experts` — The experts: in the device's slots, or left on the host
+- parent: `open.prefill.open`
+- when: opening, streaming
+- code: `core/src/engine/prefill_path.cpp` · `PrefillPath::open_arena`
+- condition: `if (cfg.test_host_experts) {`
+- The arena takes the experts one at a time into its slots → they ride the slots.
+- It refuses the device's layout of them (padded past an expert's share, or not addressable per
+  expert) → the arena opens without expert slots: the layers' other weights ride the dense slots,
+  the experts stay with the streamer and their matmuls run on the CPU, in the same graph.
+- Any other failure → the open fails.
 
 #### `open.prefill.slots` — Expert slots: held for the session or taken per prefill
 - parent: `open.prefill.open`
@@ -2188,10 +2201,12 @@ flowchart TD
 #### `tok.arena` — A prefill piece on the device
 - parent: —
 - code: `core/src/moe/router_hook.cpp` · `RouterHook::on_eval`
-- condition: `if (device_arena_) return arena_eval(t, ask, probe_ask);`
+- condition: `if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask);`
 - While a piece is placed (`req.prefill.place`) → only the arena's barriers. The routed experts are
   uploaded per layer, and the dense weights at each layer's end.
 - None of the host streaming below runs.
+- An arena with the experts on the host (`open.prefill.host-experts`) → its dense barrier at each
+  layer's end, and then the host streaming below, as on a host graph.
 
 #### `tok.rows` — Serve table rows the graph gathers
 - parent: —
@@ -2204,13 +2219,14 @@ flowchart TD
 #### `tok.ask` — Which nodes the hook observes
 - parent: —
 - code: `core/src/moe/router_hook.cpp` · `RouterHook::on_eval`
-- condition: `return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask;`
-- Five kinds of node are observed:
+- condition: `return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask;`
+- Six kinds of node are observed:
   - the top-k node, when streaming or recording;
   - the routing weights, while dropping is armed (until the chain's last weight node is learnt);
   - the gate logits, for the prediction log;
   - decide's probe nodes;
-  - the compute trace.
+  - the compute trace;
+  - each layer's last node, on a device graph whose arena left the experts on the host.
 - Route-ahead and prefetch do not isolate the gate matmul.
 
 #### `tok.topk` — The router chose: per MoE layer

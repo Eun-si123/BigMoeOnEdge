@@ -255,6 +255,19 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
     return true;
 }
 
+bool DeviceExpertArena::init_host_experts(ggml_backend_dev_t dev, std::string & err) {
+    if (!dev) {
+        err = "no device";
+        return false;
+    }
+    host_experts_ = true;
+    dev_ = dev;
+    buft_ = ggml_backend_dev_buffer_type(dev);
+    align_ = ggml_backend_buft_get_alignment(buft_);
+    threads_.emplace_back(&DeviceExpertArena::worker, this, 0);
+    return true;
+}
+
 bool DeviceExpertArena::init_dense(ggml_backend_dev_t dev,
                                    const std::vector<std::vector<ggml_tensor *>> & per_layer,
                                    const std::unordered_set<const ggml_tensor *> & non_matrix,
@@ -469,7 +482,7 @@ bool DeviceExpertArena::acquire(std::string & err) {
 }
 
 void DeviceExpertArena::release() {
-    if (!on_demand_ || on_device_ || !slots_held()) return;
+    if (host_experts_ || !on_demand_ || on_device_ || !slots_held()) return;
     std::unique_lock<std::mutex> lk(mu_);
     cv_done_.wait(lk, [&] { return in_flight_ == 0; }); // no loader may still be writing into a slot
     lk.unlock();
