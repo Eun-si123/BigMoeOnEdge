@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# Generates frontend/vulkan_report_bisect.h: variants of ggml-vulkan's q4_K mat-vec the Vulkan report
+# creates pipelines from, to find on a phone which part of the module its compiler refuses.
+#
+# The Adreno 730's driver refuses mul_mat_vec_q4_k/q5_k after every 8-bit construct and the unrolled
+# block loop are gone (docs/s22-compatibility.md), while q2_K/q3_K/q6_K, built the same way, are created.
+# The type/opcode audit does not separate them, so the report asks the driver directly: the module
+# unchanged (as each reduction form ggml ships), q5_K and q6_K as references, and q4_K with one part
+# at a time replaced by values that do not come from the weights. The part whose removal makes the
+# module created is the part the compiler stops on.
+#
+# Usage: scripts/gen-vulkan-bisect.py <llama.cpp checkout> <glslc> > frontend/vulkan_report_bisect.h
+# Use the glslc the Android build uses (the NDK's): the controls then match the APK's modules byte
+# for byte, which the script checks where a build directory is given as a third argument.
+import os, struct, subprocess, sys, tempfile
+
+root, glslc = sys.argv[1], sys.argv[2]
+built = sys.argv[3] if len(sys.argv) > 3 else None
+sh = os.path.join(root, 'ggml/src/ggml-vulkan/vulkan-shaders')
+q4k = open(os.path.join(sh, 'mul_mat_vec_q4_k.comp')).read()
+
+
+def replace(src, pairs):
+    for a, b in pairs:
+        if src.count(a) != 1:
+            sys.exit('pattern not found once in mul_mat_vec_q4_k.comp: ' + a[:70])
+        src = src.replace(a, b)
+    return src
+
+
+variants = {
+    'no-scales': [
+        ('const vec4 scale_0_4_l_f = unpack8_vec4((scale_0_4_l & 0x3F3F3F3F));',
+         'const vec4 scale_0_4_l_f = vec4(float(v_im) + 1.0, 2.0, 3.0, 4.0);'),
+        ('const vec4 scale8_f = unpack8_vec4(((((scale8_u32 << 12) | scale8_u32) & 0x0F0F0F0F) | scale_0_4_h));',
+         'const vec4 scale8_f = vec4(5.0, 6.0, 7.0, float(i));'),
+    ],
+    'no-scale-loads': [
+        ('const uint32_t scale0_u32 = data_a_packed16[ib0 + i].scales[v_im    ];',
+         'const uint32_t scale0_u32 = i * 3u + v_im;'),
+        ('const uint32_t scale4_u32 = data_a_packed16[ib0 + i].scales[v_im + 2];',
+         'const uint32_t scale4_u32 = i * 5u + 1u;'),
+        ('const uint32_t scale8_u32 = data_a_packed16[ib0 + i].scales[v_im + 4];',
+         'const uint32_t scale8_u32 = i * 7u + 2u;'),
+    ],
+    'no-qs': [
+        ('const uint32_t qs0_u32 = data_a_packed32[ib0 + i].qs[q_offset / 4];',
+         'const uint32_t qs0_u32 = (i + q_offset) * 0x01010101u;'),
+        ('const uint32_t qs64_u32 = data_a_packed32[ib0 + i].qs[q_offset / 4 + 16];',
+         'const uint32_t qs64_u32 = (i + n) * 0x01010101u;'),
+    ],
+    'no-dm': [
+        ('const FLOAT_TYPEV2 dm = FLOAT_TYPEV2(data_a[ib0 + i].dm);',
+         'const FLOAT_TYPEV2 dm = FLOAT_TYPEV2(float(i) + 1.0, 0.5);'),
+    ],
+    'no-b': [(f'vec4 {v} = {pad}vec4(data_b_v4[(j*p.batch_stride_b + b_offset + {y}) / 4{off}]);',
+              f'vec4 {v} = vec4(float(j + y1_idx));')
+             for v, pad, y, off in [('by10', ' ', 'y1_idx', '    '), ('by132', '', 'y1_idx', ' + 8'),
+                                    ('by20', ' ', 'y2_idx', '    '), ('by232', '', 'y2_idx', ' + 8')]],
+}
+
+base = ['-DFLOAT_TYPE=float', '-DFLOAT_TYPEV2=vec2', '-DB_TYPE=float', '-DB_TYPEV2=vec2', '-DB_TYPEV4=vec4',
+        '-DD_TYPE=float']
+# (report name, source, defines, the APK module it must equal or None)
+jobs = [
+    ('q4k-ctl', None, ['-DDATA_A_Q4_K=1', '-DUSE_SUBGROUP_ADD=1'], 'mul_mat_vec_q4_k_f32_f32_subgroup.spv'),
+    ('q4k-ctl-plain', None, ['-DDATA_A_Q4_K=1'], 'mul_mat_vec_q4_k_f32_f32.spv'),
+    ('q4k-ctl-noshmem', None, ['-DDATA_A_Q4_K=1', '-DUSE_SUBGROUP_ADD_NO_SHMEM=1'],
+     'mul_mat_vec_q4_k_f32_f32_subgroup_no_shmem.spv'),
+    ('q5k-ctl', 'mul_mat_vec_q5_k.comp', ['-DDATA_A_Q5_K=1', '-DUSE_SUBGROUP_ADD=1'],
+     'mul_mat_vec_q5_k_f32_f32_subgroup.spv'),
+    ('q6k-ctl', 'mul_mat_vec_q6_k.comp', ['-DDATA_A_Q6_K=1', '-DUSE_SUBGROUP_ADD=1'],
+     'mul_mat_vec_q6_k_f32_f32_subgroup.spv'),
+] + [('q4k-' + k, k, ['-DDATA_A_Q4_K=1', '-DUSE_SUBGROUP_ADD=1'], None) for k in variants]
+
+out = []
+with tempfile.TemporaryDirectory() as tmp:
+    for name, which, defs, ref in jobs:
+        if which in variants:
+            path = os.path.join(tmp, name + '.comp')
+            open(path, 'w').write(replace(q4k, variants[which]))
+        else:
+            path = os.path.join(sh, which or 'mul_mat_vec_q4_k.comp')
+        spv = os.path.join(tmp, name + '.spv')
+        subprocess.run([glslc, '-fshader-stage=compute', '--target-env=vulkan1.2', '-O', '-I' + sh] + base + defs +
+                       [path, '-o', spv], check=True)
+        data = open(spv, 'rb').read()
+        if built and ref and open(os.path.join(built, ref), 'rb').read() != data:
+            sys.exit(name + ' differs from the build\'s ' + ref + ': use the glslc the build uses')
+        out.append((name, struct.unpack('<%dI' % (len(data) // 4), data)))
+
+print('// Generated by scripts/gen-vulkan-bisect.py from ggml-vulkan\'s mul_mat_vec_q4_k/q5_k/q6_k.comp, with')
+print('// the NDK glslc; do not edit. The controls equal the APK\'s modules byte for byte; each q4k-no-*')
+print('// variant replaces one part of the q4_K module with values that do not come from the weights.')
+print('#pragma once\n\n#include <cstdint>\n\nnamespace bmoe::frontend::bisect {\n')
+for name, words in out:
+    ident = name.replace('-', '_')
+    print('inline constexpr uint32_t %s[] = {' % ident)
+    for i in range(0, len(words), 8):
+        print('    ' + ', '.join('0x%08x' % w for w in words[i:i + 8]) + ',')
+    print('};')
+print('\nstruct Module {\n    const char * name;\n    const uint32_t * words;\n    unsigned long bytes;\n};')
+print('inline constexpr Module modules[] = {')
+for name, _ in out:
+    print('    {"%s", %s, sizeof(%s)},' % (name, name.replace('-', '_'), name.replace('-', '_')))
+print('};\n\n} // namespace bmoe::frontend::bisect')

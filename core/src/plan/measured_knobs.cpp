@@ -88,6 +88,32 @@ bool parse_unviable(const std::string & s, MeasuredKnobs & r) {
     return true;
 }
 
+// `prefill_why=<device>:<code>[,...]`: why each device's latest load did not keep it, one of the
+// codes below. Read after `prefill=` has named the device; an unknown code (a later engine's) is
+// read past.
+bool parse_prefill_why(const std::string & s, MeasuredKnobs & r) {
+    static const char * const codes[] = {"no-return", "missing", "open", "no-room", "failed", "mismatch", "layout"};
+    size_t at = 0;
+    while (at <= s.size()) {
+        size_t end = s.find(',', at);
+        if (end == std::string::npos) end = s.size();
+        const std::string item = s.substr(at, end - at);
+        at = end + 1;
+        const size_t c = item.rfind(':');
+        if (c == std::string::npos || c == 0) continue;
+        const std::string code = item.substr(c + 1);
+        bool known = false;
+        for (const char * k : codes)
+            known = known || code == k;
+        const MeasuredKnobs::PrefillWord * had = r.prefill_word(item.substr(0, c));
+        if (!known || !had) continue;
+        MeasuredKnobs::PrefillWord w = *had;
+        w.why = code;
+        r.set_prefill_word(w);
+    }
+    return true;
+}
+
 // A rate measured against another narrow width answers another comparison: a new narrow width
 // starts the width's record afresh.
 // `prefill=<device>:<word>[,<device>:<word>...]`, a word being kept, refused, unconfirmed or
@@ -233,6 +259,10 @@ std::string format_measured_knobs(const std::vector<MeasuredKnobs> & records) {
             words += (words.empty() ? "" : ",") + w.device + ":" + word;
         }
         if (!words.empty()) out += " prefill=" + words;
+        std::string whys;
+        for (const MeasuredKnobs::PrefillWord & w : r.prefill)
+            if (w.verdict <= 0 && !w.why.empty()) whys += (whys.empty() ? "" : ",") + w.device + ":" + w.why;
+        if (!whys.empty()) out += " prefill_why=" + whys;
         // Each device's answer word, likewise.
         std::string answers;
         for (const MeasuredKnobs::AnswerWord & w : r.device_answers)
@@ -355,6 +385,8 @@ bool parse_measured_knobs(const std::string & text, std::vector<MeasuredKnobs> &
                 ok = as_u64(r.shared_device_unviable_free_mib);
             else if (k == "prefill")
                 ok = parse_prefill(v, r);
+            else if (k == "prefill_why")
+                ok = parse_prefill_why(v, r);
             else if (k == "device_answer")
                 ok = parse_device_answers(v, r);
             // An unknown key is a later engine's addition: read past it, the record still holds.
@@ -470,6 +502,7 @@ void keep_measured_knobs(std::vector<MeasuredKnobs> & records, const MeasuredKno
                     merged.unconfirmed = had && had->verdict == 0 ? std::max(had->unconfirmed, 1) : 1;
                 }
                 if (merged.verdict != 0) merged.unconfirmed = 0;
+                if (merged.verdict > 0) merged.why.clear();
                 r.set_prefill_word(merged);
             }
             // A device's answer word is the latest comparison's; a load that compared nothing carries

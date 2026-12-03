@@ -1339,6 +1339,16 @@ bool RouterHook::arena_eval(ggml_tensor * t, bool ask, bool probe_ask) {
     return true;
 }
 
+// The same pacing for an arena whose experts stay on the host: only the layer ends, where the next
+// layer's other weights must be in their slot.
+bool RouterHook::dense_eval(ggml_tensor * t, bool ask) {
+    const int nl = tn::any_node_layer(t->name);
+    const bool layer_end = nl >= 0 && nl < (int) last_node_.size() && last_node_[(size_t) nl] == t->name;
+    if (!layer_end) return false;
+    if (!ask) device_arena_->dense_barrier(nl);
+    return true;
+}
+
 // ── row-gathered dense tables: put the rows in place before the node reads them ──
 //
 // No barrier and no isolation: unlike the routing nodes, nothing here needs the node's OUTPUT —
@@ -1528,7 +1538,10 @@ bool RouterHook::on_eval(ggml_tensor * t, bool ask) {
     if (probe_on && !ask) probe_->observe(t);
 
     // dt:tok.arena
-    if (device_arena_) return arena_eval(t, ask, probe_ask);
+    if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask);
+    // An arena with no expert slots paces only the layers' other weights; the experts are the host's,
+    // served below as on a host graph, routing ids staged from the device where it computed them.
+    const bool dense_ask = device_arena_ && dense_eval(t, ask);
 
     if (row_source_ && ask) serve_rows(t);
 
@@ -1606,7 +1619,7 @@ bool RouterHook::on_eval(ggml_tensor * t, bool ask) {
         // open: each is a barrier, and once the record is full a run that does not stream pays none.
         const bool want_topk = is_topk && (source_ || recording());
         // dt:tok.ask
-        return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask;
+        return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask;
     }
 
     // The probe attaches to the gate matmul rather than to the topk node because this is where the

@@ -578,6 +578,7 @@ flowchart TD
     plan_overlap_prompts["<b>plan.overlap.prompts</b><br/>Overlap would keep prompts off the device"]
     plan_threads["<b>plan.threads</b><br/>Threads"]
     plan_threads_trial["<b>plan.threads.trial</b><br/>Time other thread counts on this load"]
+    plan_threads_prefill["<b>plan.threads.prefill</b><br/>Prefill threads"]
     plan_give_way -->|"cache under one cycle"| plan_give_way_checkpoints
     plan_give_way -->|"still under one cycle"| plan_give_way_ctx
     plan_tier -->|"a device qualifies"| plan_tier_rates
@@ -593,6 +594,7 @@ flowchart TD
     plan_dense -->|"Pinned candidate"| plan_dense_settle
     plan_overlap -->|"not pinned"| plan_overlap_prompts
     plan_threads -->|"unmeasured"| plan_threads_trial
+    plan_threads -->|"always"| plan_threads_prefill
     plan_facts_isolated -.-> plan_facts_routing
     plan_facts_routing -.-> plan_facts_knobs
     plan_facts_knobs -.-> plan_facts_gate
@@ -653,7 +655,7 @@ flowchart TD
 #### `plan.facts.knobs` — Verdicts measured on this machine, this engine version
 - parent: —
 - code: `core/src/plan/auto_plan.cpp` · `probe_and_plan`
-- condition: `if (const MeasuredKnobs * k = find_measured_knobs(*opt.knobs, hardware_fingerprint(r.hw), version()))`
+- condition: `if (const MeasuredKnobs * k = find_measured_knobs(*opt.knobs, hardware_fingerprint(r.hw), engine_id()))`
 - found → `model.knobs` holds the earlier loads' rates and verdicts. Every rule that names a
   "measured" side reads them.
 - not found → every knob is unmeasured.
@@ -948,7 +950,8 @@ flowchart TD
 - condition: `if (v.n_accel == 0) {`
 - The first of these that applies decides:
   1. no device, or all broken → off;
-  2. refused for this model (it failed its check, or was armed unconfirmed twice) → off;
+  2. refused for this model (it failed its check, the arena refused its layout of the experts, or it
+     was armed unconfirmed twice) → off;
   3. wide matmuls unmeasured → off;
   4. wrong results → off;
   5. not 10% faster than the host on a long prompt (the layer timed 512 tokens wide, the
@@ -1106,7 +1109,17 @@ flowchart TD
 - code: `core/src/plan/planner.cpp` · `arm_thread_trial`
 - condition: `if (!s.req.measure_knobs || s.req.is_pinned("trial-threads") || !c.trial.threads.empty()) return;`
 - Up to 2 candidates nearest the incumbent, from the core classes' running sums. Candidates the
-  sweep already answered are left out.
+  sweep already answered are left out, unless the sweep at a prompt's width found them faster by the
+  margin (a decode's attention is compute).
+
+#### `plan.threads.prefill` — Prefill threads
+- parent: `plan.threads`
+- when: always
+- code: `core/src/plan/planner.cpp` · `choose_prefill_threads`
+- condition: `if (s.req.is_pinned("threads-batch") || hw.best_batch_threads == 0) return;`
+- the sweep at a prompt's width (`best_batch_threads`) → the prefill's count (`n_threads_batch`), 0
+  where it equals the decode's. The host's wide rate a prefill device is weighed against is measured
+  at the same count.
 
 ## open — loading a model
 
@@ -1186,6 +1199,7 @@ flowchart TD
     open_device_cache["<b>open.device-cache</b><br/>llama.cpp's MoE cache on the device"]
     open_prefill_open["<b>open.prefill.open</b><br/>Open the prefill device"]
     open_prefill_layer_weights["<b>open.prefill.layer-weights</b><br/>The layers' weights: per layer through the arena, or resident"]
+    open_prefill_host_experts["<b>open.prefill.host-experts</b><br/>The experts: in the device's slots, or left on the host"]
     open_prefill_slots["<b>open.prefill.slots</b><br/>Expert slots: held for the session or taken per prefill"]
     open_prefill_confirm["<b>open.prefill.confirm</b><br/>Check the prefill device's answers"]
     open_prefill_record["<b>open.prefill-record</b><br/>What came of the prefill device, for this model's record"]
@@ -1220,6 +1234,7 @@ flowchart TD
     open_host_buffer -->|"a device buffer"| open_host_buffer_room
     open_host_buffer_room -->|"fits"| open_host_buffer_register
     open_prefill_open -->|"opening"| open_prefill_layer_weights
+    open_prefill_open -->|"opening, streaming"| open_prefill_host_experts
     open_prefill_open -->|"opening"| open_prefill_slots
     open_prefill_open -->|"opened"| open_prefill_confirm
     open_entry -.-> open_load_cpu_only
@@ -1661,7 +1676,8 @@ flowchart TD
 - code: `core/src/engine/session.cpp` · `Session::Impl::open_prefill_device`
 - condition: `if (!cfg.prefill.best_effort) return o.fail(perr);`
 - It fails to open:
-  - best-effort (the plan's) → handed back; prompts run on the CPU;
+  - best-effort (the plan's) → handed back; prompts run on the CPU; where the expert arena refused
+    the backend's layout of this model's experts, recorded as a refusal (`layout`), as a failed check is;
   - otherwise → the open fails.
 
 #### `open.prefill.layer-weights` — The layers' weights: per layer through the arena, or resident
@@ -1671,6 +1687,17 @@ flowchart TD
 - condition: `if (moe.enabled && hook.learned_layer_ends()) {`
 - Streaming, with layer ends learnt at capture → uploaded per layer through the arena.
 - Streaming without them → resident on the device.
+
+#### `open.prefill.host-experts` — The experts: in the device's slots, or left on the host
+- parent: `open.prefill.open`
+- when: opening, streaming
+- code: `core/src/engine/prefill_path.cpp` · `PrefillPath::open_arena`
+- condition: `if (cfg.test_host_experts) {`
+- The arena takes the experts one at a time into its slots → they ride the slots.
+- It refuses the device's layout of them (padded past an expert's share, or not addressable per
+  expert) → the arena opens without expert slots: the layers' other weights ride the dense slots,
+  the experts stay with the streamer and their matmuls run on the CPU, in the same graph.
+- Any other failure → the open fails.
 
 #### `open.prefill.slots` — Expert slots: held for the session or taken per prefill
 - parent: `open.prefill.open`
@@ -2174,10 +2201,12 @@ flowchart TD
 #### `tok.arena` — A prefill piece on the device
 - parent: —
 - code: `core/src/moe/router_hook.cpp` · `RouterHook::on_eval`
-- condition: `if (device_arena_) return arena_eval(t, ask, probe_ask);`
+- condition: `if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask);`
 - While a piece is placed (`req.prefill.place`) → only the arena's barriers. The routed experts are
   uploaded per layer, and the dense weights at each layer's end.
 - None of the host streaming below runs.
+- An arena with the experts on the host (`open.prefill.host-experts`) → its dense barrier at each
+  layer's end, and then the host streaming below, as on a host graph.
 
 #### `tok.rows` — Serve table rows the graph gathers
 - parent: —
@@ -2190,13 +2219,14 @@ flowchart TD
 #### `tok.ask` — Which nodes the hook observes
 - parent: —
 - code: `core/src/moe/router_hook.cpp` · `RouterHook::on_eval`
-- condition: `return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask;`
-- Five kinds of node are observed:
+- condition: `return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask;`
+- Six kinds of node are observed:
   - the top-k node, when streaming or recording;
   - the routing weights, while dropping is armed (until the chain's last weight node is learnt);
   - the gate logits, for the prediction log;
   - decide's probe nodes;
-  - the compute trace.
+  - the compute trace;
+  - each layer's last node, on a device graph whose arena left the experts on the host.
 - Route-ahead and prefetch do not isolate the gate matmul.
 
 #### `tok.topk` — The router chose: per MoE layer

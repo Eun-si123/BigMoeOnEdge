@@ -638,7 +638,16 @@ bool probe_real_layer(HardwareProfile & hw, const ModelProfile & model) {
     if (ref.dec_e.unsupported > 0.0 || ref.wide_e.unsupported > 0.0) return false; // the reference runs all
 
     const double host_e = ref.dec_e.rate(), host_d = ref.dec_d.rate();
-    const double host_we = ref.wide_e.rate(), host_wd = ref.wide_d.rate();
+    // At the prompt's width the host runs with the prefill's thread count, so its wide rate is
+    // taken from a run at that count; the decode-width rates and the reference stay the decode's.
+    double host_we = ref.wide_e.rate(), host_wd = ref.wide_d.rate();
+    if (host_wide_threads(hw) != (int) hw.best_threads) {
+        const LayerRun wide_run = run_layer(host_dev, L, host_wide_threads(hw));
+        if (wide_run.ok && wide_run.wide_e.rate() > 0.0) {
+            host_we = wide_run.wide_e.rate();
+            host_wd = wide_run.wide_d.rate();
+        }
+    }
     hw.host_expert_gibs = host_e / k_gib;
     hw.host_dense_gibs = host_d / k_gib;
     hw.host_wide_matmul_gibs = wide_rate(L, host_we, host_wd) / k_gib;

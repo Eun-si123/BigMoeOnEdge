@@ -399,6 +399,9 @@ struct Session::Impl {
     // load, whose device list it holds, and opened after it.
     std::unique_ptr<detail::PrefillPath> prefill;
     bool prefill_check_refused = false; // its check on this model refused it (confirm_prefill_device)
+    std::string prefill_lost;           // why it was not kept, as a MeasuredKnobs::PrefillWord::why code
+    std::string prefill_asked;          // the prefill device the load was asked for, "" where none
+    std::string prefill_lost_why;       // the message behind prefill_lost, as logged
 
     // Where the next graph actually goes: a device with no room right now leaves it on the host.
     bool place_prefill(bool on_device, bool hold_slots = false) {
@@ -1106,6 +1109,8 @@ bool Session::Impl::load_model(Opening & o, llama_model ** reference) {
         } else {
             log_printf(LogLevel::Warn, "%s; prefill stays on the CPU", derr.c_str());
             this->cfg.prefill.device.clear();
+            prefill_lost = "missing";
+            prefill_lost_why = derr;
         }
     }
     // dt:open.load.drop-unmappable
@@ -2229,6 +2234,13 @@ bool Session::Impl::open_prefill_device(Opening & o) {
     if (prefill->open(ctx.get(), vocab, *hook, cfg.prefill, cfg.moe, o.n_layer_streamed, perr)) return true;
     // dt:open.prefill.open
     if (!cfg.prefill.best_effort) return o.fail(perr);
+    prefill_lost = "open";
+    // A layout the arena cannot address is the backend's with this model, every load alike: a
+    // verdict, as a failed check is, so the next plan does not arm it again.
+    if (prefill->layout_refused()) {
+        prefill_lost = "layout";
+        prefill_check_refused = true;
+    }
     hand_back_prefill(perr);
     return true;
 }
@@ -2238,6 +2250,7 @@ bool Session::Impl::open_prefill_device(Opening & o) {
 // session a run without the flag would have had.
 void Session::Impl::hand_back_prefill(const std::string & why) {
     log_printf(LogLevel::Warn, "%s; prefill stays on the CPU", why.c_str());
+    prefill_lost_why = why;
     hook->set_device_arena(nullptr);
     hook->count_device_nodes(false);
     prefill.reset();
@@ -2315,13 +2328,16 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         if (rc == 0) rc = pass(true, false, dev_s);
         if (rc == 1) {
             why = "the device had no room for the confirmation prefill";
+            prefill_lost = "no-room";
         } else if (rc != 0) {
             why = "the confirmation prefill failed";
+            prefill_lost = "failed";
         } else {
             // Judged as every device check is (logit_agreement.h): the top token's agreement decides,
             // the distances are logged beside it.
             for (int r = 0; r < rows; ++r)
                 cmp.add(host_logits.data() + (size_t) r * n_vocab, llama_get_logits_ith(c, at[(size_t) r]), n_vocab);
+            if (!cmp.matches()) prefill_lost = "mismatch";
             if (!cmp.matches())
                 why = "it picked the host's next token in " + std::to_string(cmp.same) + " of " + std::to_string(rows) +
                       " positions of a " + std::to_string(want) + "-token prefill: it does not compute this model";
@@ -2977,6 +2993,7 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     const auto t_load0 = clock_t_::now();
     Impl::Opening o{cfg, error, route_trace, compute_trace, io_trace};
 
+    im.prefill_asked = cfg.prefill.device;
     // The order is load-bearing; each step's comment says what it needs from the ones before.
     if (!im.load_model(o)) return nullptr;
     detail::log_memory_snapshot("model-loaded");
@@ -3018,7 +3035,11 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     // that counts as one more load that did not keep it, not as a refusal.
     // dt:open.prefill-record
     if (!cfg.prefill.device.empty())
-        im.trials.result.set_prefill_word({cfg.prefill.device, im.prefill ? 1 : im.prefill_check_refused ? -1 : 0, 0});
+        im.trials.result.set_prefill_word({cfg.prefill.device,
+                                           im.prefill                 ? 1
+                                           : im.prefill_check_refused ? -1
+                                                                      : 0,
+                                           0, im.prefill ? std::string() : im.prefill_lost});
     im.describe_run(o);
     im.warn_about_load(cfg);
 
@@ -4225,6 +4246,9 @@ struct Session::Impl::Turn {
         s.prefill_seconds = prefill_seconds;
         s.prefill_device_tokens = prefill_device_tokens;
         s.prefill_device_nodes = prefill_device_nodes;
+        s.prefill_device_asked = im.prefill_asked;
+        s.prefill_device_lost = im.prefill || im.prefill_asked.empty() ? std::string() : im.prefill_lost;
+        s.prefill_device_lost_why = s.prefill_device_lost.empty() ? std::string() : im.prefill_lost_why;
         if (im.prefill) {
             s.prefill_device_read_mib = (double) (im.prefill->arena_read_bytes() - arena_read0) / (1024.0 * 1024.0);
             s.prefill_device_stall_seconds = im.prefill->arena_stall_seconds() - arena_stall0;

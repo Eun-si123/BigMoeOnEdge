@@ -208,11 +208,18 @@ private fun TurnFiguresView(figures: TurnSummary, expectedTokS: Double?, nav: Ch
                     }
                 }
             }
-            if (nav != null) {
-                Row {
+            Row {
+                if (nav != null) {
                     TextButton(onClick = nav.openPlan, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(Words.TO_PLAN) }
                     TextButton(onClick = nav.openMetrics, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(Words.TO_METRICS) }
                 }
+                // Every figure the engine sent for this answer, as it sent them (the server's `done`
+                // summary): what a bug report about speed needs, where the list above is for reading.
+                val clipboard = LocalClipboardManager.current
+                TextButton(
+                    onClick = { clipboard.setText(AnnotatedString(figures.summary.toString(1))) },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text(Words.COPY_FIGURES) }
             }
         }
     }

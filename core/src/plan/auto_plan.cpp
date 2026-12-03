@@ -306,7 +306,7 @@ AutoPlan probe_and_plan(const RunConfig & cfg, const PlanRequest & req, const Au
     // What an earlier load measured about the lossless knobs, when it was this machine and engine.
     if (opt.knobs)
         // dt:plan.facts.knobs
-        if (const MeasuredKnobs * k = find_measured_knobs(*opt.knobs, hardware_fingerprint(r.hw), version()))
+        if (const MeasuredKnobs * k = find_measured_knobs(*opt.knobs, hardware_fingerprint(r.hw), engine_id()))
             r.model.knobs = *k;
     probe_device_support(r.hw, r.model);
     detail::log_memory_snapshot("auto-device-support");

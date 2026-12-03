@@ -156,10 +156,28 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
                              std::string & err) {
     arena_ = std::make_unique<DeviceExpertArena>();
     std::string perr;
-    if (!arena_->init(devs_[0], arena_shards_, arena_layers_, cfg.load_threads, moe.o_direct, cfg.slots,
-                      cfg.slots_on_demand, perr)) {
-        err = "prefill device " + cfg.device + " expert arena: " + perr;
-        return false;
+    // dt:open.prefill.host-experts
+    if (cfg.test_host_experts) {
+        if (!arena_->init_host_experts(devs_[0], perr)) {
+            err = "prefill device " + cfg.device + " arena: " + perr;
+            return false;
+        }
+    } else if (!arena_->init(devs_[0], arena_shards_, arena_layers_, cfg.load_threads, moe.o_direct, cfg.slots,
+                             cfg.slots_on_demand, perr)) {
+        // A device that cannot hold the experts one at a time can still take the layers' other
+        // matrices, which are the larger part of a sparse model's prefill arithmetic; the experts'
+        // matmuls stay on the CPU, served by the streamer as on a host prefill.
+        if (!arena_->layout_refused()) {
+            err = "prefill device " + cfg.device + " expert arena: " + perr;
+            return false;
+        }
+        log_printf(LogLevel::Info, "prefill-device %s: %s; the experts stay on the CPU", cfg.device.c_str(),
+                   perr.c_str());
+        arena_ = std::make_unique<DeviceExpertArena>();
+        if (!arena_->init_host_experts(devs_[0], perr)) {
+            err = "prefill device " + cfg.device + " arena: " + perr;
+            return false;
+        }
     }
     arena_layers_.clear();
     arena_->set_test_delay_us(cfg.test_load_delay_us);
@@ -180,10 +198,13 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
                    (double) arena_->dense_slot_bytes() / (1024.0 * 1024.0),
                    (double) arena_->dense_resident_bytes() / (1024.0 * 1024.0), arena_->dense_converted(),
                    (double) arena_->dense_converted_bytes() / (1024.0 * 1024.0));
-    log_printf(LogLevel::Info, "prefill-device expert arena: %d layers through %d slot%s of %.1f MiB, %d loaders%s",
-               arena_->n_layers(), arena_->n_slots(), arena_->n_slots() == 1 ? "" : "s",
-               (double) arena_->slot_bytes() / (double) arena_->n_slots() / (1024.0 * 1024.0), cfg.load_threads,
-               arena_->on_demand() ? ", held only during a prefill" : "");
+    if (arena_->host_experts())
+        log_printf(LogLevel::Info, "prefill-device expert arena: none, the experts' matmuls run on the CPU");
+    else
+        log_printf(LogLevel::Info, "prefill-device expert arena: %d layers through %d slot%s of %.1f MiB, %d loaders%s",
+                   arena_->n_layers(), arena_->n_slots(), arena_->n_slots() == 1 ? "" : "s",
+                   (double) arena_->slot_bytes() / (double) arena_->n_slots() / (1024.0 * 1024.0), cfg.load_threads,
+                   arena_->on_demand() ? ", held only during a prefill" : "");
     return true;
 }
 

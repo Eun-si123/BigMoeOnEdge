@@ -73,6 +73,15 @@ public:
               bool on_demand,
               std::string & err);
 
+    // The other way to open an arena: no expert slots at all, the experts stay with the host's
+    // streamer and their matmuls run on the CPU, and only the layers' other weights ride the dense
+    // slots (init_dense, called after this as after init). For a backend that cannot hold the experts
+    // as the slots need them (OpenCL's structure-of-arrays layout takes a whole tensor per write, and
+    // pads each one) or cannot compute them (it has no MUL_MAT_ID for their type on this GPU). One
+    // loader: dense fills are copies, and a backend's write may not be safe from two threads at once.
+    bool init_host_experts(ggml_backend_dev_t dev, std::string & err);
+    bool host_experts() const { return host_experts_; }
+
     // `on_demand` (init): the expert slots are not held for the session. acquire() builds them
     // before a device graph and release() gives them back after the last one, so between prefills
     // their memory is whoever else's - which on this engine is the expert cache's, the one thing
@@ -81,8 +90,12 @@ public:
     // right now), and the caller then runs that graph on the host.
     bool acquire(std::string & err);
     void release();
-    bool slots_held() const { return ctx_ != nullptr; }
+    bool slots_held() const { return ctx_ != nullptr || host_experts_; }
     bool on_demand() const { return on_demand_; }
+    // init() refused the device's layout of this model's experts: it cannot place one expert at a
+    // time in a slot. A property of the backend and the model, not of the moment: no later load
+    // of the same pair opens either.
+    bool layout_refused() const { return layout_refused_; }
 
     // Also carry each layer's non-expert weights through two slots. `per_layer[il]` lists layer il's
     // weights (host resident, contiguous); layers may differ in what they hold. Call after init.
@@ -248,6 +261,8 @@ private:
     std::vector<Twin> twins_[max_slots][ExpertLayout::max_slots];
     size_t slot_bytes_ = 0;
     // The slots' layout, kept so they can be built again (build_slots): what init worked out once.
+    bool layout_refused_ = false;
+    bool host_experts_ = false;
     bool on_demand_ = false;
     ggml_backend_dev_t dev_ = nullptr;
     ggml_backend_buffer_type_t buft_ = nullptr;

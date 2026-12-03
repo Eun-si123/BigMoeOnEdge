@@ -93,6 +93,8 @@ class Api(private val baseUrl: String, private val apiKey: String) : Conversatio
     fun addUrl(url: String): JSONObject = send("POST", "/api/models/url", JSONObject().put("url", url), SLOW_MS)
     fun plan(measure: Boolean): JSONObject = getJson(if (measure) "/api/plan?measure=1" else "/api/plan?cached=1", SLOW_MS)
     fun applyPlan(): JSONObject = send("POST", "/api/plan/apply", null, QUICK_MS)
+    /** What the Vulkan stack says about itself, asked by the server in a child process (seconds). */
+    fun vulkanReport(): JSONObject = getJson("/api/diagnostics/vulkan", REPORT_MS)
 
     /** Reads the release feed, the one network request the app makes only when a person asks. */
     fun update(): JSONObject = getJson("/api/update", SLOW_MS)
@@ -274,6 +276,9 @@ class Api(private val baseUrl: String, private val apiKey: String) : Conversatio
         private const val QUICK_MS = 15_000
         /** A load, an unload, a plan that measures the phone: tens of seconds, minutes at worst. */
         private const val SLOW_MS = 10 * 60_000
+        // The Vulkan report: its pipeline check takes up to 10 minutes, then a matmul timing per
+        // device and tile size up to 2 minutes each (server/http_server.cpp).
+        private const val REPORT_MS = 25 * 60_000
         /** Wait as long as it takes: a chat stream and a decision wait their turn, then prefill. */
         private const val NO_TIMEOUT = 0
 

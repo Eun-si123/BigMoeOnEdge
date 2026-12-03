@@ -530,6 +530,44 @@ int main() {
               "record: two loads in a row that never said keep the device out, and read back so");
         check(armed.armed_unconfirmed("GPU0").prefill_word("GPU0")->unconfirmed == 1,
               "record: another device's count starts afresh");
+        // Why the latest load did not keep it: written beside the word, read back, and dropped once a
+        // load keeps the device; an armed load that never returns says so.
+        {
+            check(twice.prefill_word("HTP0")->why == "no-return" &&
+                      format_measured_knobs({twice}).find("prefill_why=HTP0:no-return") != std::string::npos &&
+                      tback[0].prefill_word("HTP0")->why == "no-return",
+                  "record: an armed load's reason is that it never returned, and it reads back");
+            std::vector<MeasuredKnobs> wkept = {twice};
+            MeasuredKnobs lost = twice;
+            lost.set_prefill_word({"HTP0", 0, 0, "open"});
+            keep_measured_knobs(wkept, lost);
+            std::vector<MeasuredKnobs> wback;
+            check(wkept[0].prefill_word("HTP0")->why == "open" && wkept[0].prefill_word("HTP0")->unconfirmed == 2 &&
+                      parse_measured_knobs(format_measured_knobs(wkept), wback, err) &&
+                      wback[0].prefill_word("HTP0")->why == "open",
+                  "record: the session's reason replaces the front-end's, and the count stands");
+            MeasuredKnobs kept_now = twice;
+            kept_now.set_prefill_word({"HTP0", 1, 0});
+            keep_measured_knobs(wkept, kept_now);
+            check(wkept[0].prefill_word("HTP0")->why.empty() &&
+                      format_measured_knobs(wkept).find("prefill_why=") == std::string::npos,
+                  "record: a kept device carries no reason");
+            // A layout the arena cannot address is a verdict: one load refuses the device, and says why.
+            std::vector<MeasuredKnobs> lay = {armed};
+            MeasuredKnobs unplaced = armed;
+            unplaced.set_prefill_word({"HTP0", -1, 0, "layout"});
+            keep_measured_knobs(lay, unplaced);
+            std::vector<MeasuredKnobs> lback;
+            check(lay[0].prefill_refused("HTP0") && parse_measured_knobs(format_measured_knobs(lay), lback, err) &&
+                      lback[0].prefill_refused("HTP0") && lback[0].prefill_word("HTP0")->why == "layout",
+                  "record: a layout the arena refused keeps the device out after one load, and reads back");
+            std::vector<MeasuredKnobs> junk;
+            check(parse_measured_knobs("bmoe-measured-knobs 1\nhardware=h engine=e threads=4 prefill=HTP0:unconfirmed "
+                                       "prefill_why=HTP0:later-word\n",
+                                       junk, err) &&
+                      junk.size() == 1 && junk[0].prefill_word("HTP0")->why.empty(),
+                  "record: a reason it cannot read is read past");
+        }
         std::vector<MeasuredKnobs> pkept = {armed};
         MeasuredKnobs opened = armed;
         opened.set_prefill_word({"HTP0", 1, 0});

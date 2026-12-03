@@ -55,4 +55,5 @@ object Words {
     const val FIGURES_OPEN = "How it ran"
     const val TO_PLAN = "See the plan"
     const val TO_METRICS = "All figures"
+    const val COPY_FIGURES = "Copy figures"
 }

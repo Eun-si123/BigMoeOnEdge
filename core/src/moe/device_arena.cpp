@@ -177,6 +177,7 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
         for (const ggml_tensor * v : variants[p]) {
             const size_t dev = ggml_backend_buft_get_alloc_size(buft, v);
             if (dev % (size_t) n_expert_ != 0 || dev / (size_t) n_expert_ < (size_t) v->nb[2]) {
+                layout_refused_ = true;
                 err = std::string("the device lays out ") + v->name +
                       " in a way the arena cannot address one expert at a time";
                 return false;
@@ -195,6 +196,7 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
                 const size_t one_size = ggml_backend_buft_get_alloc_size(buft, one);
                 ggml_free(c);
                 if (one_size > dev / (size_t) n_expert_) {
+                    layout_refused_ = true;
                     err = std::string("the device pads a single expert of ") + v->name +
                           " past its share of the whole tensor (" + std::to_string(one_size) + " against " +
                           std::to_string(dev / (size_t) n_expert_) +
@@ -229,7 +231,9 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
     for (const std::string & sp : shard_paths) {
         readers_.push_back(std::unique_ptr<FileReader>(new FileReader()));
         if (!readers_.back()->open(sp, threads, direct, (size_t) max_nb2)) {
-            err = "cannot open " + sp;
+            // The file's name, not its path: this message reaches reports copied off the device.
+            const size_t slash = sp.find_last_of("/\\");
+            err = "cannot open " + (slash == std::string::npos ? sp : sp.substr(slash + 1));
             return false;
         }
         stage_align = std::max(stage_align, readers_.back()->buffer_align());
@@ -248,6 +252,19 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
     have_prev_.assign(order_.size(), false);
     for (int i = 0; i < threads; ++i)
         threads_.emplace_back(&DeviceExpertArena::worker, this, i);
+    return true;
+}
+
+bool DeviceExpertArena::init_host_experts(ggml_backend_dev_t dev, std::string & err) {
+    if (!dev) {
+        err = "no device";
+        return false;
+    }
+    host_experts_ = true;
+    dev_ = dev;
+    buft_ = ggml_backend_dev_buffer_type(dev);
+    align_ = ggml_backend_buft_get_alignment(buft_);
+    threads_.emplace_back(&DeviceExpertArena::worker, this, 0);
     return true;
 }
 
@@ -465,7 +482,7 @@ bool DeviceExpertArena::acquire(std::string & err) {
 }
 
 void DeviceExpertArena::release() {
-    if (!on_demand_ || on_device_ || !slots_held()) return;
+    if (host_experts_ || !on_demand_ || on_device_ || !slots_held()) return;
     std::unique_lock<std::mutex> lk(mu_);
     cv_done_.wait(lk, [&] { return in_flight_ == 0; }); // no loader may still be writing into a slot
     lk.unlock();

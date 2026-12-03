@@ -623,6 +623,10 @@ struct PrefillDeviceConfig {
     // TEST ONLY: in routed mode, skip the reads at the routing node, so the graph computes on whatever
     // the slot held for the experts the prediction missed. The gate uses it to prove it would see that.
     bool test_routed_skip_demand = false;
+    // TEST ONLY: open the arena with the experts left on the host (DeviceExpertArena::
+    // init_host_experts), the way a device whose layout the expert slots cannot address is opened, so
+    // the gate can check that path on a backend that would take the slots.
+    bool test_host_experts = false;
 
     static constexpr int min_tokens_floor = 2; // decode is one token wide; this keeps the shapes apart
 

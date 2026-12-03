@@ -963,7 +963,7 @@ limit.
 |---|---|
 | `state` | the `GET /api/info` object, on every state change |
 | `token` | per generated token: `step`, `steps`, `wall_ms`, `io_ms`, `compute_ms`, `mgmt_ms`, `stall_ms`, `flash_wait_ms`, `read_mib`, `cache_hit_pct` (-1 without a cache), `cache_budget_mib`, `rss_mib`, `mem_available_mib`, `majflt`, `cpu_ms`, `dense_resident_frac` (-1 unmeasured), `mtp_batch`, `cpu_temp_c` (the mean of the CPU's thermal sensors in °C, sampled every 1.5 s; absent where the platform publishes none a process may read: macOS, iOS, Windows) |
-| `done` | per generation, the CLI's `BMOE_DONE` keys (`docs/telemetry.md`): `cancelled`, `tokens`, `tok_s`, `load_s`, `prefill_s`, `prefill_tps`, `prefill_read_mib`, `prefill_dev_tokens`, `n_prompt`, `n_past`, `cache_hit_pct`, `read_mib`, `io_s_tok`, `compute_s_tok`, `stall_s_tok`, `flash_wait_s_tok`, `mgmt_s_tok`, `majflt_tok`, `cpu_s_tok`, `loop_overhead_s_tok`, `cache_resident_mib`, `cache_budget_mib`, `cache_evictions`, `cache_rereads`, `cache_discarded`, `token_demand_mib`, `mtp_drafted`, `mtp_accepted`, `mtp_decodes`, `drafted_steps`, `mtp_draft_s_tok`, `ttft_s` |
+| `done` | per generation, the CLI's `BMOE_DONE` keys (`docs/telemetry.md`): `cancelled`, `tokens`, `tok_s`, `load_s`, `prefill_s`, `prefill_tps`, `prefill_read_mib`, `prefill_dev_tokens`, `prefill_cpu_s`, `prefill_io_s`, `prefill_stall_s`, `prefill_mgmt_s`, `prefill_dev_nodes`, `prefill_dev_read_mib`, `prefill_dev_stall_s`, `prefill_dev_cache_mib`, `prefill_dev_asked` (the prefill device the load was asked for, "" where none), `prefill_dev_lost` (why the session does not hold it: missing, open, no-room, failed, mismatch, layout), `prefill_dev_lost_why` (the message behind it as the load logged it: which step or allocation failed; names tensors and devices, not paths), `n_prompt`, `n_past`, `cache_hit_pct`, `read_mib`, `io_s_tok`, `compute_s_tok`, `stall_s_tok`, `flash_wait_s_tok`, `mgmt_s_tok`, `majflt_tok`, `cpu_s_tok`, `loop_overhead_s_tok`, `cache_resident_mib`, `cache_budget_mib`, `cache_evictions`, `cache_rereads`, `cache_discarded`, `token_demand_mib`, `mtp_drafted`, `mtp_accepted`, `mtp_decodes`, `drafted_steps`, `mtp_draft_s_tok`, `ttft_s` |
 | `decide` | per decision: the `POST /api/decide` answer |
 | `download` | a download's progress: `id`, `file`, `received`, `total`, `state` (`running`, `done`, `error`, `cancelled`), `error` (with `running`: why the last attempt failed while the server waits to resume) |
 | `backend` | a backend pack's install: `id` (the pack), `kind` (`backend`), `file`, `received`, `total`, `state` (`running`, `done`, `error`, `cancelled`), `error` (with `running`: the step, such as `unpacking`); with `done`, `restart_required` and `in_place` (false when the pack replaces one in use and takes its place at the next start) |
@@ -1426,6 +1426,35 @@ this machine: layer counts, tensor overrides, a device split, a cache budget. Wh
 name another model, the layer is left out of the config and `plan` is `null`, with Auto on or off.
 Returning to the plan's model brings the layer back. A load whose plan fails drops the layer, so no
 earlier plan opens in its place.
+
+### `GET /api/diagnostics/vulkan`
+
+What the Vulkan stack says about itself, for a GPU bug report: `{"text": "...", "complete": true}`.
+The server runs itself again as a child (`bmoe-server --vulkan-report`, up to 30 s) that loads no
+backend and asks the driver directly: the loader's version; each physical device's own API and driver
+version, features and device extensions; every 1.2-core command ggml's Vulkan backend calls (buffer
+device address, timeline semaphores) and its KHR alias, resolved through `vkGetInstanceProcAddr` (how
+ggml's dispatcher resolves them) and through `vkGetDeviceProcAddr`, on a device created the way ggml
+creates it and again with the KHR extensions enabled; then the calls themselves, made only through a
+pointer that resolved. A line `step: ...` precedes each call that could end the process. When the
+child ends early, `complete` is false and the text stops at the step that did it, followed by
+`vulkan.report-process: it ended with signal 11, SIGSEGV`. Only values the Vulkan API returns are
+printed. With the 1.2 features enabled through their extensions, the first child also creates
+pipelines from variants of ggml's q4_K mat-vec (`<device>.with-khr.bisect.<variant>: pipeline created`
+or `refused (VkResult n)`): the module as shipped in each reduction form, q5_K and q6_K beside it, and
+q4_K with one part at a time replaced by values that do not come from the weights
+(`scripts/gen-vulkan-bisect.py`), so a driver that refuses the module says which part it stops on.
+Then, in a second child (`--vulkan-pipelines`, up to 600 s), every pipeline the backend registers is
+created one at a time through the fork's `ggml_backend_vk_check_pipelines`. The text goes on with
+`pipelines.checked: N (M refused; ...)` and one `pipelines.refused: <device> <pipeline>: <error>` line per
+refusal, or `pipelines.process: <how it ended>, while creating <pipeline>`. A build whose Vulkan backend
+lacks the check says `pipelines: not checked`. Last, one quantized matmul (q4_K 4096x2048 times 512
+tokens) is timed in a child per device (`--matmul-bench <device>:<tiles>`, up to 120 s each): the cores,
+each GPU backend, and Vulkan at the vendor's tile choice and at each tile size alone, through the fork's
+`ggml_backend_vk_force_matmul_tiles`. Each line gives GFLOP/s, the median time, and a small product's
+NMSE against the cores' (`- WRONG` above 1e-3). The children bind no port: the server that starts
+them holds one. `bmoe-cli --vulkan-report` prints the same text in its own process. The Plan screens (web and
+Android) copy it with "Copy Vulkan report".
 
 ## Backend packs and updates
 

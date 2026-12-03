@@ -327,9 +327,28 @@ void probe_bandwidth(HardwareProfile & hw, const ModelProfile & model) {
             hw.host_bandwidth_gibs = std::max(hw.host_bandwidth_gibs, best_rate);
             d.memory_bandwidth_gibs = hw.host_bandwidth_gibs;
         }
+        // And at a prompt's width, which is bound by compute instead: the count a prefill on the
+        // host runs with (RunConfig::n_threads_batch), and the count the host's wide rate is
+        // measured at below, so a device is weighed against the host a prompt would really meet.
+        Probe wide_sweep;
+        if (build_probe(wide_sweep, probe.type, k_wide_rows, k_wide_batch)) {
+            double best_wide = 0.0;
+            uint32_t best_w = 0;
+            for (int t : thread_ladder(hw.n_cores)) {
+                const RunResult r = run_gemv(dev, wide_sweep, t, false);
+                if (r.ok) hw.batch_thread_rates.push_back({(uint32_t) t, r.gibs});
+                if (r.ok && r.gibs > best_wide * 1.02) {
+                    best_wide = r.gibs;
+                    best_w = (uint32_t) t;
+                }
+            }
+            hw.best_batch_threads = best_w;
+        }
         break;
     }
 
+    Probe small;                        // built only for a device the full matrix does not run on
+    std::vector<float> small_reference; // the host's result on it
     for (ComputeDevice & d : hw.devices) {
         if (d.is_cpu || !d.probe_here()) continue;
         ggml_backend_dev_t dev = ggml_backend_dev_by_name(d.name.c_str());
@@ -341,7 +360,27 @@ void probe_bandwidth(HardwareProfile & hw, const ModelProfile & model) {
         if (d.has_own_memory() && d.memory_free && d.memory_free < needed * 4) continue;
 
         const RunResult own = run_gemv(dev, probe, 0, false);
-        if (!own.ok) continue;
+        if (!own.ok) {
+            // A device that will not take the full matrix in one binding (a phone GPU's storage range
+            // was smaller than a dense model's F32 probe) is still asked whether it computes the
+            // host's result, on the wide instrument's smaller matrix at one token. Its rate stays
+            // unmeasured: a matrix that size can sit in a cache, and a cache's figure is not this one.
+            if (small_reference.empty() && build_probe(small, probe.type, k_wide_rows)) {
+                for (ComputeDevice & h : hw.devices) {
+                    ggml_backend_dev_t hd = h.is_cpu ? ggml_backend_dev_by_name(h.name.c_str()) : nullptr;
+                    const RunResult hr = hd ? run_gemv(hd, small, (int) hw.best_threads, false) : RunResult{};
+                    if (hr.ok) {
+                        small_reference = hr.out;
+                        break;
+                    }
+                }
+            }
+            if (!small_reference.empty()) {
+                const RunResult sr = run_gemv(dev, small, 0, false);
+                if (sr.ok) d.identity_ok = agrees(sr.out, small_reference) ? Tri::Yes : Tri::No;
+            }
+            continue;
+        }
         d.memory_bandwidth_gibs = own.gibs;
 
         // Correctness before speed. Without a reference nothing can be concluded, and an unproven
@@ -375,7 +414,7 @@ void probe_bandwidth(HardwareProfile & hw, const ModelProfile & model) {
             if (!d.is_cpu) continue;
             ggml_backend_dev_t dev = ggml_backend_dev_by_name(d.name.c_str());
             if (!dev) continue;
-            const RunResult r = run_gemv(dev, wide, (int) hw.best_threads, false);
+            const RunResult r = run_gemv(dev, wide, detail::host_wide_threads(hw), false);
             if (!r.ok) break;
             wide_ref = r.out;
             d.wide_matmul_gibs = r.gibs;
