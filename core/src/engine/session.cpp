@@ -31,6 +31,8 @@
 #include "knob_trial.h"
 #include "device_answer.h"
 #include "logit_agreement.h"
+#include "../moe/prefill_trace.h"
+#include <sstream>
 #include "../io/platform_io.h"
 #include "../io/mapping_release.h"
 #include "../io/parallel_copy.h"
@@ -2293,7 +2295,7 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
             at[(size_t) r] = (int) ((int64_t) (r + 1) * want / rows) - 1; // the last position included
         std::vector<float> host_logits((size_t) rows * (size_t) n_vocab);
         // 0 ran, 1 the device had no room, -1 the decode failed.
-        auto pass = [&](bool device, bool keep, double & secs) -> int {
+        auto pass = [&](bool device, bool keep, double & secs, PrefillTrace * trace = nullptr) -> int {
             // Two wide graphs of one shape in a row would let llama.cpp reuse the first for the
             // second although the weights moved between them, which crashes (the reason min_tokens
             // keeps the two placements' shapes apart). A one-token host graph between them breaks
@@ -2309,8 +2311,11 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
                 b.logits[j] = 1;
             hook->set_batch_phase(0);
             const auto t0 = std::chrono::steady_clock::now();
+            if (trace) trace->begin(device);
+            hook->set_prefill_trace(trace);
             const int rc = decode_placed(c, b);
             llama_synchronize(c);
+            hook->set_prefill_trace(nullptr);
             secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             place_prefill(false);
             if (rc != 0) return -1;
@@ -2335,12 +2340,44 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         } else {
             // Judged as every device check is (logit_agreement.h): the top token's agreement decides,
             // the distances are logged beside it.
-            for (int r = 0; r < rows; ++r)
-                cmp.add(host_logits.data() + (size_t) r * n_vocab, llama_get_logits_ith(c, at[(size_t) r]), n_vocab);
-            if (!cmp.matches()) prefill_lost = "mismatch";
-            if (!cmp.matches())
-                why = "it picked the host's next token in " + std::to_string(cmp.same) + " of " + std::to_string(rows) +
-                      " positions of a " + std::to_string(want) + "-token prefill: it does not compute this model";
+            std::ostringstream mismatch;
+            for (int r = 0; r < rows; ++r) {
+                const float * h = host_logits.data() + (size_t) r * n_vocab;
+                const float * d = llama_get_logits_ith(c, at[(size_t) r]);
+                const int before = cmp.same;
+                cmp.add(h, d, n_vocab);
+                if (cmp.same == before) {
+                    const int ht = int(std::max_element(h, h+n_vocab)-h);
+                    const int dt = int(std::max_element(d, d+n_vocab)-d);
+                    mismatch << " pos=" << at[(size_t) r] << "(host=" << ht << ",device=" << dt
+                             << ",host-margin=" << h[ht]-h[dt] << ")";
+                }
+            }
+            if (!cmp.matches()) {
+                prefill_lost = "mismatch";
+                std::ostringstream report;
+                report << "it picked the host's next token in " << cmp.same << " of " << rows
+                       << " positions of a " << want << "-token prefill: it does not compute this model"
+                       << "\nLogit NMSE=" << cmp.nmse() << " KL mean=" << cmp.kld << " max=" << cmp.kld_max
+                       << "\nMismatched zero-based positions:" << mismatch.str();
+                // Preserve the uninstrumented verdict; only then run an observational replay.
+                // Extra barriers can change fusion and scheduler behaviour.
+                if (cfg.prefill.device == "GPUOpenCL") {
+                    log_printf(LogLevel::Warn, "Uninstrumented prefill mismatch before replay: %s", report.str().c_str());
+                    PrefillTrace trace;
+                    double replay_s = 0;
+                    const int hr = pass(false, true, replay_s, &trace);
+                    const int dr = hr == 0 ? pass(true, false, replay_s, &trace) : -1;
+                    report << "\nTrace replay host_rc=" << hr << " device_rc=" << dr;
+                    if (hr == 0 && dr == 0) {
+                        detail::LogitAgreement replay;
+                        for (int r = 0; r < rows; ++r)
+                            replay.add(host_logits.data()+(size_t)r*n_vocab, llama_get_logits_ith(c,at[(size_t)r]), n_vocab);
+                        report << " agreement=" << replay.same << "/" << rows << "\n" << trace.report();
+                    }
+                }
+                why = report.str();
+            }
         }
         llama_batch_free(b);
         clear_memory(c);

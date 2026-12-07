@@ -2201,7 +2201,7 @@ flowchart TD
 #### `tok.arena` — A prefill piece on the device
 - parent: —
 - code: `core/src/moe/router_hook.cpp` · `RouterHook::on_eval`
-- condition: `if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask);`
+- condition: `if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask || trace_ask);`
 - While a piece is placed (`req.prefill.place`) → only the arena's barriers. The routed experts are
   uploaded per layer, and the dense weights at each layer's end.
 - None of the host streaming below runs.
@@ -2219,7 +2219,7 @@ flowchart TD
 #### `tok.ask` — Which nodes the hook observes
 - parent: —
 - code: `core/src/moe/router_hook.cpp` · `RouterHook::on_eval`
-- condition: `return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask;`
+- condition: `return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask || trace_ask;`
 - Six kinds of node are observed:
   - the top-k node, when streaming or recording;
   - the routing weights, while dropping is armed (until the chain's last weight node is learnt);

@@ -1,4 +1,5 @@
 #include "router_hook.h"
+#include "prefill_trace.h"
 #include "bmoe/log.h"
 
 #include "ggml-backend.h"
@@ -1533,12 +1534,17 @@ bool RouterHook::on_eval(ggml_tensor * t, bool ask) {
         return false; // capture never isolates a node
     }
 
+    const bool trace_ask = prefill_trace_ && ask && prefill_trace_->wants(t);
+    if (prefill_trace_ && !ask) {
+        const int nl = tn::any_node_layer(t->name);
+        prefill_trace_->observe(t, nl);
+    }
     const bool probe_on = probe_ && probe_->armed();
     const bool probe_ask = probe_on && ask && probe_->wants(t);
     if (probe_on && !ask) probe_->observe(t);
 
     // dt:tok.arena
-    if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask);
+    if (device_arena_ && !device_arena_->host_experts()) return arena_eval(t, ask, probe_ask || trace_ask);
     // An arena with no expert slots paces only the layers' other weights; the experts are the host's,
     // served below as on a host graph, routing ids staged from the device where it computed them.
     const bool dense_ask = device_arena_ && dense_eval(t, ask);
@@ -1619,7 +1625,7 @@ bool RouterHook::on_eval(ggml_tensor * t, bool ask) {
         // open: each is a barrier, and once the record is full a run that does not stream pays none.
         const bool want_topk = is_topk && (source_ || recording());
         // dt:tok.ask
-        return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask;
+        return ctrace_iso || want_topk || weights_iso || (is_logits && predict_log_) || probe_ask || dense_ask || trace_ask;
     }
 
     // The probe attaches to the gate matmul rather than to the topk node because this is where the

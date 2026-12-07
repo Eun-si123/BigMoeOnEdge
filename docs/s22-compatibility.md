@@ -733,3 +733,29 @@ another unmeasured tile. Do not weaken the planner's correctness or speed gates.
 ### Signed V15 update (2026-12-08)
 
 The user supplied the original V9–V15 debug signing key. Packaging commit `d18f3d4` adds opt-in `--update` mode; the normal side-by-side build remains available. The resulting `build-artifacts/BigMoeOnEdge-V15-GPU-Update-d18f3d4.apk` (55,626,999 bytes) uses package `io.bigmoeonedge.example.dev`, versionCode 90 and the supplied certificate SHA-256 `3c2953fc79e53bb65aad1a76603b4f86bf4516c13f7e3d68eecb5619808a64f5`. APK signature v2, certificate and package match, exact 19 ARM64 libraries, CRC and SHA-256 all verified. APK SHA-256 `4f6ebd4ae30dde60dcb51538ffa0de097945668d94ebecfbf00f24dec0203181`. Temporary signing material removed; no key committed. No physical device install was performed; data retention and GPU execution have not yet been verified on the phone. Hexagon is absent from this experimental GPU build.
+
+### Real Adreno 730 follow-up: whole-model accuracy (2026-12-08)
+
+The user ran the signed V15 update on their Adreno 730 (OpenCL 3.0). The streamed
+upload test completed with exit 0: 30/30 cases, 135 rounds, no failures/skips;
+maximum observed matmul NMSE 0.000155282. The Qwen3.6-35B-A3B Q4_K_M load did
+not exit 139 this time, but the 64-token confirmation rejected OpenCL: only
+21/31 top-token positions matched. This does not prove the earlier crash's
+root cause or whole-model correctness. Keep the 90% gate unchanged.
+
+The follow-up records logit NMSE, KL mean/max, mismatched zero-based positions,
+CPU/device top IDs and CPU margin for the device-selected token. On an actual
+OpenCL mismatch, it replays CPU and GPU passes with bounded intermediate sampling:
+match named contiguous F32 computed nodes by name, op, shape and occurrence,
+report the earliest sampled divergence above NMSE 0.001, other divergences,
+last sampled node per layer and matching coverage. Additional barriers may alter
+fusion/scheduling, so the original uninstrumented verdict remains authoritative.
+The trace is sampled, not a proof of the first causal fault; large/non-contiguous
+and non-F32 nodes can be absent. The Models screen has Copy load failure report.
+
+The independent diagnostic now also compares standalone GDN, GDN+L2, SSM_CONV
+and SSM_CONV+SILU at widths 1/64/256, including contiguous/padded V and repeated
+heads for GDN (18 cases). GDN compares both attention output and final recurrent
+state; all values must be finite and full-output NMSE <=0.001. No scheduler
+CPU fallback is accepted as a GPU pass. CPU-vs-CPU control and synthetic trace
+unit tests pass; physical-device execution is still required to locate the fault.

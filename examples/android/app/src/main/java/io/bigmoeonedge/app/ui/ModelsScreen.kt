@@ -20,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -162,7 +164,12 @@ fun ModelsScreen(modifier: Modifier = Modifier, onOpenChat: () -> Unit = {}) {
         ) {
             EngineDown(engine)
             if (engine.info?.state == "error") {
-                Text("Last load failed: ${engine.info?.error.orEmpty()}", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                val report = engine.info?.error.orEmpty()
+                val clipboard = LocalClipboardManager.current
+                Text("Last load failed: ${report.lineSequence().firstOrNull().orEmpty()}", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                OutlinedButton(shape = Corner, onClick = { clipboard.setText(AnnotatedString(report)) }) {
+                    Text("Copy load failure report")
+                }
             }
             if (engine.loading) {
                 // Seconds since the load began, so a long load reads as progress rather than as a hang.

@@ -1,6 +1,8 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
+#include "opencl_linear_attention.h"
+#include <string>
 
 #include <algorithm>
 #include <chrono>
@@ -104,13 +106,35 @@ static int run_case(ggml_backend_t backend, ggml_type type, int width, int k, in
 int main(int argc, char ** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 2) return 2;
-    if (argc == 2) {
+    const bool cpu_only = argc == 2 && std::strcmp(argv[1], "--cpu-only") == 0;
+    if (argc == 2 && !cpu_only) {
         // Isolate OpenCL: an unrelated Vulkan driver must not abort this probe.
         if (!ggml_backend_load(argv[1])) return 77;
+        std::string cpu_path(argv[1]);
+        const auto slash=cpu_path.find_last_of('/');
+        cpu_path=(slash==std::string::npos?std::string():cpu_path.substr(0,slash+1))+"libggml-cpu-android_armv8.0_1.so";
+        if (!ggml_backend_load(cpu_path.c_str())) return 1;
     } else {
         ggml_backend_load_all();
     }
-    int tested = 0, failures = 0, skipped = 0;
+    auto cpu_dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    auto cpu=cpu_dev?ggml_backend_dev_init(cpu_dev,nullptr):nullptr;
+    if (!cpu) return 1;
+    auto linear_suite=[&](ggml_backend_t candidate) {
+        int pass=0,fail=0,skip=0;
+        auto tally=[&](int rc){ if(rc==77) ++skip; else if(rc) ++fail; else ++pass; };
+        for(int t:{1,64,256}) {
+            for (bool combined : {false, true}) {
+                tally(compare_linear_attention(cpu,candidate,t,16,2,false,false,combined));
+                tally(compare_linear_attention(cpu,candidate,t,16,2,true,false,combined));
+                tally(compare_linear_attention(cpu,candidate,t,0,0,false,true,combined));
+            }
+        }
+        std::printf("Linear attention cases: passed=%d failed=%d skipped=%d\n",pass,fail,skip);
+        return fail?1:skip?77:0;
+    };
+    if(cpu_only) { int rc=linear_suite(cpu); ggml_backend_free(cpu); return rc; }
+    int tested = 0, failures = 0, skipped = 0, linear_status = 0;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto dev = ggml_backend_dev_get(i);
         auto reg = ggml_backend_dev_backend_reg(dev);
@@ -132,8 +156,11 @@ int main(int argc, char ** argv) {
                 } else { ++tested; if (rc) ++failures; }
             }
         }
+        int lr=linear_suite(backend);
+        if(lr==1 || (lr==77 && linear_status==0)) linear_status=lr;
         ggml_backend_free(backend);
     }
+    ggml_backend_free(cpu);
     std::printf("OpenCL actual device cases: %d, failures: %d, skipped: %d\n", tested, failures, skipped);
-    return failures ? 1 : tested && !skipped ? 0 : 77;
+    return failures || linear_status==1 ? 1 : tested && !skipped && !linear_status ? 0 : 77;
 }

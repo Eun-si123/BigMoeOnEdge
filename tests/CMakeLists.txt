@@ -99,6 +99,12 @@ add_executable(bmoe_opencl_stream_upload_test opencl_stream_upload_test.cpp)
 target_link_libraries(bmoe_opencl_stream_upload_test PRIVATE bmoe_core)
 add_test(NAME opencl_stream_upload COMMAND bmoe_opencl_stream_upload_test)
 set_tests_properties(opencl_stream_upload PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME linear_attention_cpu_control COMMAND bmoe_opencl_stream_upload_test --cpu-only)
+add_executable(bmoe_prefill_trace_test prefill_trace_test.cpp)
+target_link_libraries(bmoe_prefill_trace_test PRIVATE bmoe_core)
+target_include_directories(bmoe_prefill_trace_test PRIVATE ${CMAKE_SOURCE_DIR}/core/src/moe)
+add_test(NAME prefill_trace COMMAND bmoe_prefill_trace_test)
+
 
 
 # The real Session path must apply request-local grammar to both token selection sites.
