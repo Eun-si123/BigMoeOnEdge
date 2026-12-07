@@ -116,6 +116,10 @@ android {
     sourceSets {
         main {
             assets.srcDirs += ["$rootDir/../../catalog", licenseAssets]
+            // Only a diagnostic build opts into an isolated, explicitly staged native set.
+            if (project.hasProperty('bmoeGpuDiagnostic') && project.hasProperty('bmoeGpuDiagnosticJniDir')) {
+                jniLibs.srcDirs = [project.property('bmoeGpuDiagnosticJniDir')]
+            }
         }
     }
 
