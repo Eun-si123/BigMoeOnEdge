@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# Package an already cross-compiled ARM64 GPU build for safe side-by-side testing.
-# No release key, no installation, no publication. Android SDK and NDK are required.
+# Package an already cross-compiled ARM64 GPU build for side-by-side testing.
+# Optional --update uses the original package ID and requires a signing key.
+# No installation or publication. Android SDK and NDK are required.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$(realpath "${1:?usage: package-android-gpu-diagnostic.sh <native-bin> <output.apk>}")"
 OUT="$(realpath -m "${2:?output APK path}")"
+MODE="${3:-}"
+EXTRA_GRADLE=()
+if [[ "$MODE" == "--update" ]]; then
+    test -s "$ROOT/examples/android/keystore.properties" || { echo "Update signing properties required" >&2; exit 1; }
+    EXTRA_GRADLE+=(-PbmoeGpuUpdate)
+elif [[ -n "$MODE" ]]; then
+    echo "Unknown mode: $MODE" >&2; exit 1
+fi
 NDK="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?set ANDROID_HOME or ANDROID_SDK_ROOT}}"
 [ "$(uname -s)" = Linux ] || { echo 'This local packaging script requires Linux'; exit 1; }
@@ -29,7 +38,7 @@ for lib in "$JNI"/*.so; do
 done
 # In particular do not package the link-only OpenCL ICD loader (vendor library is used).
 cd "$ROOT/examples/android"
-ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew --offline -PbmoeGpuDiagnostic "-PbmoeGpuDiagnosticJniDir=$STAGE" :app:assembleDevDebug
+ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew --offline -PbmoeGpuDiagnostic "-PbmoeGpuDiagnosticJniDir=$STAGE" "${EXTRA_GRADLE[@]}" :app:assembleDevDebug
 APK="$PWD/app/build/outputs/apk/dev/debug/app-dev-debug.apk"
 [ -s "$APK" ]
 mkdir -p "$(dirname "$OUT")"
