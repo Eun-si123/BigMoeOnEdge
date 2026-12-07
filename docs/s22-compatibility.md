@@ -704,7 +704,7 @@ on RPC passed including bit-identical perplexity across the tiny model fixtures.
 `opencl_stream_upload` repeats alternating weights with the same graph alias and
 checks reference NMSE at widths 1/32/512 for Q4_K/Q5_K/Q6_K/Q4_0/Q8_0, with
 upload and compute timing separately. A CPU RPC pass is not an Adreno pass.
-Android stderr copy is an in-app runtime record, not a native tombstone or durable file.
+Android Kotlin compilation and dev-debug JVM unit suite passed (122 tests, no failures or skips) after resolving the missing Kotlin plugin from its repository; the offline attempt failed. Android stderr copy is an in-app runtime record, not a native tombstone or durable file. No native Android build or signed APK was produced.
 
 Real-device acceptance: require the actual-device upload test (not a skip), then
 three model loads with explicit GPUOpenCL, positive GPU node count, no crash, and
