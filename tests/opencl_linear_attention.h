@@ -6,11 +6,12 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include <cstdint>
 
 // Same deterministic inputs on two independent backends. No graph scheduler
 // fallback: unsupported nodes are reported as skips, not device successes.
 inline int linear_attention_case(ggml_backend_t backend, int tokens, int heads, int repeat,
-                                 bool padded, bool conv, bool combined, std::vector<float> & output) {
+                                 bool padded, bool conv, bool combined, std::vector<float> & output, bool model_like=false) {
     auto * c = ggml_init({ggml_tensor_overhead()*32 + ggml_graph_overhead(), nullptr, true});
     if (!c) return 1;
     std::vector<ggml_tensor *> inputs;
@@ -26,11 +27,19 @@ inline int linear_attention_case(ggml_backend_t backend, int tokens, int heads, 
         if (combined) y=ggml_silu(c,y);
     } else {
         const int d=128, hv=heads*repeat;
-        auto * q=leaf(d,heads,tokens);
-        auto * k=leaf(d,heads,tokens);
-        if (combined) { q=ggml_l2_norm(c,q,1e-6f); k=ggml_l2_norm(c,k,1e-6f); }
-        auto * v=leaf(d+(padded?4:0),hv,tokens);
-        if (padded) v=ggml_view_4d(c,v,d,hv,tokens,1,v->nb[1],v->nb[2],v->nb[3],0);
+        auto view = [&](int h,int pad,int offset) {
+            auto * t=leaf(d+pad,h,tokens);
+            return pad ? ggml_view_4d(c,t,d,h,tokens,1,t->nb[1],t->nb[2],t->nb[3],offset*sizeof(float)) : t;
+        };
+        auto * q=view(heads,model_like?8:0,model_like?4:0);
+        auto * k=view(heads,model_like?16:0,model_like?8:0);
+        if (combined) {
+            if(model_like) {
+                q=ggml_scale(c,ggml_rms_norm(c,q,1e-6f/d),1.0f/std::sqrt(float(d)));
+                k=ggml_scale(c,ggml_rms_norm(c,k,1e-6f/d),1.0f/std::sqrt(float(d)));
+            } else { q=ggml_l2_norm(c,q,1e-6f); k=ggml_l2_norm(c,k,1e-6f); }
+        }
+        auto * v=view(hv,model_like?24:(padded?4:0),model_like?12:0);
         auto * g=leaf(1,hv,tokens), * beta=leaf(1,hv,tokens), * state=leaf(d,d,hv);
         y=ggml_gated_delta_net(c,q,k,v,g,beta,state,1);
     }
@@ -50,14 +59,24 @@ inline int linear_attention_case(ggml_backend_t backend, int tokens, int heads, 
         auto * t=inputs[j]; std::vector<float> data(ggml_nelements(t));
         for(size_t i=0;i<data.size();++i) {
             float x=std::sin(float(i%8191)*.071f + float(j)*.79f);
-            if (!conv && j==3) x=-.025f-.45f*std::abs(x);
+            if (model_like) {
+                // Independent deterministic values, strong gates, zero initial state.
+                uint32_t u=uint32_t(i)+uint32_t(j+1)*0x9e3779b9u;
+                u ^= u >> 16; u *= 0x7feb352du; u ^= u >> 15; u *= 0x846ca68bu; u ^= u >> 16;
+                x=float(u >> 8)/16777216.0f;
+                if (j==3) x=-.01f-40.0f*x;
+                else if(j==4) x=.02f+.96f*x;
+                else if(j==5) x=0;
+                else if(j==2) x=4.0f*(x-.5f);
+                else x=.3f*(x-.5f);
+            } else if (!conv && j==3) x=-.025f-.45f*std::abs(x);
             else if (!conv && j==4) x=.25f+.6f*std::abs(x);
             else x*=.2f;
             data[i]=x;
         }
         // For the standalone GDN kernel, normalize q/k on the host before
         // uploading identical inputs; the combined case tests device L2 too.
-        if (!conv && !combined && j<2) {
+        if (!model_like && !conv && !combined && j<2) {
             for (size_t r=0;r<data.size();r+=128) {
                 double sq=0;
                 for(size_t i=r;i<r+128;++i) sq+=double(data[i])*data[i];
@@ -76,11 +95,11 @@ inline int linear_attention_case(ggml_backend_t backend, int tokens, int heads, 
     }
     ggml_backend_buffer_free(buffer); ggml_free(c); return rc;
 }
-inline int compare_linear_attention(ggml_backend_t cpu,ggml_backend_t gpu,int tokens,int heads,int repeat,bool padded,bool conv,bool combined) {
-    std::printf("START %s tokens=%d heads=%d repeat=%d padded=%d\n",conv?(combined?"SSM_CONV+SILU":"SSM_CONV"):(combined?"GATED_DELTA_NET+L2":"GATED_DELTA_NET"),tokens,heads,repeat,padded);
+inline int compare_linear_attention(ggml_backend_t cpu,ggml_backend_t gpu,int tokens,int heads,int repeat,bool padded,bool conv,bool combined,bool model_like=false) {
+    std::printf("START %s tokens=%d heads=%d repeat=%d padded=%d model_like=%d\n",conv?(combined?"SSM_CONV+SILU":"SSM_CONV"):(combined?"GATED_DELTA_NET+L2":"GATED_DELTA_NET"),tokens,heads,repeat,padded,model_like);
     std::vector<float> a,b;
-    int hr=linear_attention_case(cpu,tokens,heads,repeat,padded,conv,combined,a);
-    int dr=linear_attention_case(gpu,tokens,heads,repeat,padded,conv,combined,b);
+    int hr=linear_attention_case(cpu,tokens,heads,repeat,padded,conv,combined,a,model_like);
+    int dr=linear_attention_case(gpu,tokens,heads,repeat,padded,conv,combined,b,model_like);
     if ((hr != 0 && hr != 77) || (dr != 0 && dr != 77)) return 1;
     if (hr == 77 || dr == 77) return 77;
     if(a.empty() || a.size()!=b.size()) return 1;

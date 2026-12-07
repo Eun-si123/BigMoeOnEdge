@@ -128,6 +128,7 @@ int main(int argc, char ** argv) {
                 tally(compare_linear_attention(cpu,candidate,t,16,2,false,false,combined));
                 tally(compare_linear_attention(cpu,candidate,t,16,2,true,false,combined));
                 tally(compare_linear_attention(cpu,candidate,t,0,0,false,true,combined));
+                tally(compare_linear_attention(cpu,candidate,t,16,2,true,false,combined,true));
             }
         }
         std::printf("Linear attention cases: passed=%d failed=%d skipped=%d\n",pass,fail,skip);

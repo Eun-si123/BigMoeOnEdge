@@ -780,3 +780,24 @@ its inputs. Cap each input at 8 MiB and the total at 16 MiB. Same-input CPU
 reference is diagnostic, not a changed acceptance criterion or production
 fallback. Host tests cover inactive nodes, nonzero-offset padded V and an
 injected attention error without corrupting state. No GPU kernel changed.
+
+### Same-input real-model GDN fault and conservative kernel (2026-12-08)
+
+On Adreno 730, active embedding and initial normalization matched exactly.
+First GDN q/k/v NMSE 2.17e-5/5.69e-5/1.36e-5; gate and beta below 1e-6;
+initial state zero in both passes. Crucially, replaying the actual GPU inputs
+on CPU yielded attention NMSE 0.175944 (max abs 1.16011), but final recurrent
+state NMSE 7.60492e-14. The discrepancy is within the GDN output calculation
+or its input addressing, not merely the preceding quantized matmuls. The
+particular driver/compiler failure mechanism has not been proven.
+
+The candidate correction switches only Adreno GDN to strict FP32 compiler
+options, one column per lane group and workgroup-local reductions (no vendor
+shuffle), with independent K strides instead of assuming Q's. Intel retains
+its original reduction and dispatch. The new diagnostic adds six model-like
+cases (independent deterministic inputs, different padded Q/K/V views with
+nonzero offsets, strong decay gates, zero initial state, widths 1/64/256,
+standalone and model-style RMS+scale normalization). The 24-case CPU control,
+trace and answer tests passed; eight strict OpenCL C kernel specializations
+passed offline syntax checks. This is not confirmation of actual Adreno
+correctness or performance; the 90% model gate remains unchanged.
