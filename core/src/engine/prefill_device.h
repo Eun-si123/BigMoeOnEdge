@@ -42,7 +42,8 @@ public:
     // for good: memory the CPU reads directly and the device addresses too, so decode on the CPU and
     // prefill on the device share one cache without a copy per turn. Left on the CPU, the attention of
     // every device graph would fall back to the CPU, which at prefill widths is most of the time. A
-    // device without a host buffer type (RPC) gets a plain CPU buffer: nothing gained, same behaviour.
+    // device without a host buffer type (RPC/OpenCL) uses a plain CPU buffer; if the state
+    // already lives in that buffer type, keep it in place rather than copying it.
     // Returns the buffer type used through `where`.
     //
     // llama.cpp keeps the buffers it allocated the state in, and nothing reads them after the move,

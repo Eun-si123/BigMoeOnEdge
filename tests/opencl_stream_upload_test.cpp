@@ -2,6 +2,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -13,8 +14,7 @@ using Supports = bool (*)(ggml_type);
 
 // Reuse the very same device allocation and graph, including a copied tensor
 // header, to expose stale metadata and reuploading with an invalid base.
-static int run_case(ggml_backend_t backend, ggml_type type, int width, Upload upload) {
-    constexpr int k = 512, m = 128;
+static int run_case(ggml_backend_t backend, ggml_type type, int width, int k, int m, int rounds, Upload upload) {
     auto * wc = ggml_init({ggml_tensor_overhead() * 4, nullptr, true});
     auto * w = ggml_new_tensor_2d(wc, type, k, m);
     ggml_set_name(w, "stream-test.weight");
@@ -24,7 +24,7 @@ static int run_case(ggml_backend_t backend, ggml_type type, int width, Upload up
     void * base = w->extra;
     auto * gc = ggml_init({ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true});
     std::vector<float> original(k*m), dequant(k*m), input(k*width), result(m*width);
-    std::vector<unsigned char> encoded(ggml_nbytes(w));
+    std::vector<unsigned char> encoded(ggml_nbytes(w)), readback(ggml_nbytes(w));
     for (size_t i = 0; i < input.size(); ++i) input[i] = std::sin(float(i) * .023f) + .2f;
     auto encode = [&](int sign) {
         for (size_t i = 0; i < original.size(); ++i)
@@ -51,7 +51,7 @@ static int run_case(ggml_backend_t backend, ggml_type type, int width, Upload up
         } else {
             ggml_backend_tensor_set(x, input.data(), 0, input.size()*sizeof(float));
             rc = 0;
-            for (int round = 0; round < 6; ++round) {
+            for (int round = 0; round < rounds; ++round) {
                 encode(round % 2 ? -1 : 1);
                 // The wrong-length request must be rejected before any driver access.
                 using Clock = std::chrono::steady_clock;
@@ -64,17 +64,32 @@ static int run_case(ggml_backend_t backend, ggml_type type, int width, Upload up
                 }
                 ggml_backend_synchronize(backend);
                 const auto t2 = Clock::now();
+                // A copied header must be recognized as SoA, including on readback.
+                ggml_backend_tensor_get(&alias, readback.data(), 0, readback.size());
+                if (readback != encoded) {
+                    std::printf("FAIL: aliased %s readback differs\n", ggml_type_name(type));
+                    rc = 1; break;
+                }
                 ggml_backend_tensor_get(y, result.data(), 0, result.size()*sizeof(float));
                 double err = 0, norm = 0;
-                for (int c = 0; c < width; ++c) for (int r = 0; r < m; ++r) {
+                // Large shapes use deterministic, spread-out reference rows and
+                // columns, while the small fixture compares the whole matrix.
+                // Every returned value must be finite in either case.
+                if (!std::all_of(result.begin(), result.end(), [](float x) { return std::isfinite(x); })) {
+                    rc = 1; break;
+                }
+                const int nc = k <= 512 ? width : std::min(width, 16);
+                const int nr = k <= 512 ? m : std::min(m, 64);
+                for (int ci = 0; ci < nc; ++ci) for (int ri = 0; ri < nr; ++ri) {
+                    const int c = ci * width / nc, r = ri * m / nr;
                     double ref = 0;
                     for (int i = 0; i < k; ++i) ref += dequant[r*k+i] * input[c*k+i];
                     double diff = double(result[c*m+r]) - ref;
                     err += diff*diff; norm += ref*ref;
                 }
                 const double nmse = err / norm;
-                std::printf("%s width=%d round=%d NMSE=%g upload_ms=%.3f compute_ms=%.3f\n",
-                            ggml_type_name(type), width, round, nmse,
+                std::printf("%s K=%d M=%d width=%d round=%d NMSE=%g upload_ms=%.3f compute_ms=%.3f\n",
+                            ggml_type_name(type), k, m, width, round, nmse,
                             std::chrono::duration<double, std::milli>(t1-t0).count(),
                             std::chrono::duration<double, std::milli>(t2-t1).count());
                 if (!std::isfinite(nmse) || nmse > .005) { rc = 1; break; }
@@ -86,9 +101,16 @@ static int run_case(ggml_backend_t backend, ggml_type type, int width, Upload up
     return rc;
 }
 
-int main() {
-    ggml_backend_load_all();
-    int tested = 0, failures = 0;
+int main(int argc, char ** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 2) return 2;
+    if (argc == 2) {
+        // Isolate OpenCL: an unrelated Vulkan driver must not abort this probe.
+        if (!ggml_backend_load(argv[1])) return 77;
+    } else {
+        ggml_backend_load_all();
+    }
+    int tested = 0, failures = 0, skipped = 0;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto dev = ggml_backend_dev_get(i);
         auto reg = ggml_backend_dev_backend_reg(dev);
@@ -100,14 +122,18 @@ int main() {
         if (!backend) return 1;
         for (auto type : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0}) {
             if (!supports(type)) { ++failures; continue; }
-            for (int width : {1, 32, 512}) {
-                int rc = run_case(backend, type, width, upload);
-                if (rc == 77) std::printf("SKIP unsupported op %s width=%d\n", ggml_type_name(type), width);
-                else { ++tested; if (rc) ++failures; }
+            for (int k : {512, 2048}) for (int width : {1, 32, 512}) {
+                const int m = k == 512 ? 128 : 2048;
+                std::printf("START %s K=%d M=%d width=%d\n", ggml_type_name(type), k, m, width);
+                int rc = run_case(backend, type, width, k, m, k == 512 ? 6 : 3, upload);
+                if (rc == 77) {
+                    ++skipped;
+                    std::printf("SKIP unsupported op %s K=%d width=%d\n", ggml_type_name(type), k, width);
+                } else { ++tested; if (rc) ++failures; }
             }
         }
         ggml_backend_free(backend);
     }
-    std::printf("OpenCL actual device cases: %d, failures: %d\n", tested, failures);
-    return failures ? 1 : tested ? 0 : 77;
+    std::printf("OpenCL actual device cases: %d, failures: %d, skipped: %d\n", tested, failures, skipped);
+    return failures ? 1 : tested && !skipped ? 0 : 77;
 }

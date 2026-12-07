@@ -36,6 +36,19 @@ int main() {
             used.size() != 1 || used[0] != stable || pool.size() != 1 ||
             Extra::releases[h - 1] != 1 || Extra::releases[h] != 0) return 1;
     }
+    ggml_tensor weight{}, alias_header{}, view{}, aos{};
+    weight.extra = stable;
+    alias_header.extra = weight.extra;
+    view.view_src = &alias_header;
+    aos.extra = fresh;
+    std::unordered_set<const void *> soa{stable};
+    if (!ggml_opencl_soa_has_extra(soa, &weight) ||
+        !ggml_opencl_soa_has_extra(soa, &alias_header) ||
+        !ggml_opencl_soa_has_extra(soa, &view) ||
+        ggml_opencl_soa_has_extra(soa, &aos) ||
+        ggml_opencl_soa_has_extra(soa, nullptr)) return 3;
+    soa.clear();
+    if (ggml_opencl_soa_has_extra(soa, &view)) return 4;
     delete stable;
     delete pool[0];
     for (int h = 1; h <= 10; ++h)

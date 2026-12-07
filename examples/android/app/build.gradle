@@ -126,6 +126,12 @@ android {
             if (keystorePropsFile.exists()) signingConfig signingConfigs.release
         }
         debug {
+            // Explicit local GPU diagnostic build; can coexist with the installed app
+            // even when its signing certificate is unavailable.
+            if (project.hasProperty('bmoeGpuDiagnostic')) {
+                applicationIdSuffix '.gputest'
+                resValue 'string', 'app_name', 'BigMoeOnEdge GPU Test'
+            }
             // Same stable key: a debug APK from any machine (or CI) then updates in place.
             if (keystorePropsFile.exists()) signingConfig signingConfigs.release
         }

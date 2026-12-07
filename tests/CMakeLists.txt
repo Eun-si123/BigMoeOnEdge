@@ -81,6 +81,11 @@ add_executable(bmoe_device_answer_test device_answer_test.cpp)
 target_link_libraries(bmoe_device_answer_test PRIVATE bmoe_core)
 target_include_directories(bmoe_device_answer_test PRIVATE ${CMAKE_SOURCE_DIR}/core/src/engine)
 add_test(NAME device_answer COMMAND bmoe_device_answer_test)
+add_executable(bmoe_prefill_state_test prefill_state_test.cpp)
+target_link_libraries(bmoe_prefill_state_test PRIVATE bmoe_core)
+target_include_directories(bmoe_prefill_state_test PRIVATE ${CMAKE_SOURCE_DIR}/core/src/engine)
+add_test(NAME prefill_state COMMAND bmoe_prefill_state_test)
+
 # OpenCL resource ownership runs on any host; actual upload and math require a
 # registered OpenCL device and are explicitly skipped, never passed, without one.
 if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/llama.cpp/ggml/src/ggml-opencl/ggml-opencl-stream-extra.h")

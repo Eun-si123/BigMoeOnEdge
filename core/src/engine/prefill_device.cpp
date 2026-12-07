@@ -5,6 +5,7 @@
 #include "ggml-alloc.h"
 #include "ggml.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace bmoe::detail {
@@ -34,6 +35,16 @@ bool PrefillDevice::init_state(ggml_backend_dev_t dev,
     ggml_backend_buffer_type_t buft = ggml_backend_dev_host_buffer_type(dev);
     if (!buft) buft = ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
     where = ggml_backend_buft_name(buft);
+    // OpenCL/RPC have no accelerator-readable host buffer. If llama.cpp already
+    // allocated the state in the requested CPU buffer type, moving it merely
+    // creates a second allocation (and a full-size temporary copy) at load time.
+    if (std::all_of(states.begin(), states.end(), [buft](const ggml_tensor * t) {
+            return t && t->buffer && t->data && !t->view_src && ggml_is_contiguous(t) &&
+                   ggml_backend_buffer_get_type(t->buffer) == buft;
+        })) {
+        where += " (existing state, no copy)";
+        return true;
+    }
 
     ggml_init_params ip{};
     ip.mem_size = ggml_tensor_overhead() * (states.size() + 1);

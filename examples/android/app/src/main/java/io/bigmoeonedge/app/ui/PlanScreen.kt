@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.bigmoeonedge.app.engine.AppliedChange
 import io.bigmoeonedge.app.engine.Engine
+import io.bigmoeonedge.app.engine.OpenClDiagnostic
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
 import io.bigmoeonedge.app.engine.PlanFigures
 import io.bigmoeonedge.app.engine.appliedChanges
 import io.bigmoeonedge.app.engine.diagnosticText
@@ -176,9 +179,10 @@ fun PlanScreen(modifier: Modifier = Modifier, onOpenSetting: (key: String) -> Un
             // devices on the GPU), in a process of the server's own, whatever the plan above says.
             val clipboard = LocalClipboardManager.current
             var askingVulkan by remember { mutableStateOf(false) }
+            var testingOpenCl by remember { mutableStateOf(false) }
             OutlinedButton(
                 shape = Corner,
-                enabled = engine.serverUp && !askingVulkan,
+                enabled = engine.serverUp && !askingVulkan && !testingOpenCl,
                 onClick = {
                     askingVulkan = true
                     scope.launch {
@@ -195,6 +199,29 @@ fun PlanScreen(modifier: Modifier = Modifier, onOpenSetting: (key: String) -> Un
                     }
                 },
             ) { Text(if (askingVulkan) "Asking the driver..." else "Copy Vulkan report") }
+            val context = LocalContext.current
+            if (OpenClDiagnostic.available(context)) {
+                OutlinedButton(
+                    shape = Corner,
+                    enabled = !testingOpenCl && !askingVulkan && !loading && !busy && engine.info?.model == null,
+                    onClick = {
+                        testingOpenCl = true
+                        scope.launch {
+                            try {
+                                clipboard.setText(AnnotatedString(OpenClDiagnostic.run(context)))
+                                snackbar.showSnackbar("Copied: OpenCL test report (including failures or skips)")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                snackbar.showSnackbar(e.message ?: "OpenCL test could not start")
+                            } finally {
+                                testingOpenCl = false
+                            }
+                        }
+                    },
+                ) { Text(if (testingOpenCl) "Testing OpenCL..." else "Run and copy OpenCL test") }
+                Hint("Run with no model loaded. Tests weight reuploads and GPU arithmetic in a separate process.")
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
