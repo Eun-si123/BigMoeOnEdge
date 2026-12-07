@@ -720,3 +720,12 @@ and distinct placement-safe graph lifetime are necessary before enabling it.
 The existing Vulkan tile sweep and pipeline audit are retained; real-device timing
 and numerical results must justify any next kernel/tile change rather than forcing
 another unmeasured tile. Do not weaken the planner's correctness or speed gates.
+
+### Follow-up: ARM64 diagnostic APK (2026-12-08)
+
+- Dependency `090f89f5f`: track Q4_0/Q8_0 SoA layout by the shared extra's identity, not the tensor header address. Recycled temporary extras are removed from the registry. The host ownership/alias gate covers the production predicate, including a view and a non-SoA allocation.
+- Engine `cb08070`: leave existing state buffers in place when their type is already the requested type. The new host-state test checks that the original buffer, pointer, metadata and values survive initialization and teardown. The OpenCL test covers 30 shape/type/width cases, with repeated uploads, byte readback, finite-value and reference NMSE checks, and separate upload/compute timing.
+- Packaging `1c17da3`: Android NDK r27c, API 29, ARM64, CPU variants 7, OpenCL and Vulkan enabled, Hexagon disabled. Built both the engine and CLI. The opt-in diagnostic APK is `io.bigmoeonedge.example.dev.gputest` and debug-signed; it neither replaces the normal application nor carries the link-time OpenCL ICD stub. The Plan screen can launch the native OpenCL test in an isolated child process with a 180-second limit and copy the report.
+- Host: 6 CTest passes and one real OpenCL skip; includes Qwen3MoE and Nemotron-H MoE. The updated alias helper was separately rebuilt and passed. Android JVM: 122/122. Native Android cross-build completed; APK signature v2, archive CRC and exact library allowlist (19 ARM64 libraries including AndroidX) passed. No physical S22 was connected; APK execution, GPU arithmetic, model loading and performance are not yet verified.
+- Artifact: `build-artifacts/BigMoeOnEdge-S22-GPU-Test-1c17da3.apk` (55,627,027 bytes), SHA-256 `8087cbcbc74855672c6c49eb22321c014375435122a717764f6d1590f272526a`. The original branch/app was not changed, and nothing was pushed or published. Keep the old app and model data intact.
+- Next: install the side-by-side app; run and copy the OpenCL test before loading a model; then try the same 35B model on CPU and GPUOpenCL with the same settings. The existing Vulkan report remains available. Treat exit 77 as skipped, not success. GPU decode and Vulkan throughput optimization still require measured results; no performance gain is claimed.
