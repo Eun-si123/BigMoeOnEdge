@@ -759,3 +759,24 @@ heads for GDN (18 cases). GDN compares both attention output and final recurrent
 state; all values must be finite and full-output NMSE <=0.001. No scheduler
 CPU fallback is accepted as a GPU pass. CPU-vs-CPU control and synthetic trace
 unit tests pass; physical-device execution is still required to locate the fault.
+
+### Whole-model divergence follow-up (2026-12-08)
+
+Physical Adreno 730: all 48 isolated diagnostics passed (30 streamed matmul,
+18 linear attention). The signed diagnostic update's real-model confirmation
+still matched 21/31 positions; logit NMSE 0.187489, mean KL 0.560045, max KL
+1.50688. Instrumented replay 20/31, 2157/2157 matched sampled nodes, 2049 over
+threshold. The original trace's node_1 GET_ROWS and node_2 DUP appeared before
+GDN, but ggml's unselected embedding branches remain allocated and callbacks
+can see them without computing them. The trace had omitted the COMPUTE flag
+check. Their numbers are not reliable evidence of a real embedding error.
+
+Now trace only COMPUTE-flagged nodes, retain the first 18 active comparisons,
+and compare the first K=1 GDN's six logical inputs and full attention/state
+outputs separately. At the synchronized callback, run a separate CPU GDN
+on the *device pass's own inputs*, repacking strided F32 views into contiguous
+leaves. GDN is not in-place; this reads before subsequent graph nodes reuse
+its inputs. Cap each input at 8 MiB and the total at 16 MiB. Same-input CPU
+reference is diagnostic, not a changed acceptance criterion or production
+fallback. Host tests cover inactive nodes, nonzero-offset padded V and an
+injected attention error without corrupting state. No GPU kernel changed.
