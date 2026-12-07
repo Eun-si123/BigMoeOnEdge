@@ -315,6 +315,9 @@ target_include_directories(bmoe_decide_test PRIVATE ${CMAKE_SOURCE_DIR}/core/src
 add_test(NAME decide_policy COMMAND bmoe_decide_test)
 
 find_program(PYTHON3 NAMES python3 python)
+if(PYTHON3 AND NOT ANDROID AND EXISTS "${CMAKE_SOURCE_DIR}/third_party/llama.cpp/ggml/src/ggml-opencl/kernels/gated_delta_net.cl")
+    add_test(NAME gdn_reduction_order COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/gdn_reduction_test.py)
+endif()
 
 # The overlap gates (G4, G5b, S2) need the fork's expert-ready hook, which a module build only finds
 # at run time, in the CPU backend it loaded. By default they skip themselves where it is absent, so a

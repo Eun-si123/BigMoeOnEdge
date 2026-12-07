@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <vector>
 #include <cstdint>
+#include <chrono>
 
 // Same deterministic inputs on two independent backends. No graph scheduler
 // fallback: unsupported nodes are reported as skips, not device successes.
@@ -92,6 +93,24 @@ inline int linear_attention_case(ggml_backend_t backend, int tokens, int heads, 
         output.resize(ggml_nelements(y));
         ggml_backend_tensor_get(y,output.data(),0,output.size()*sizeof(float));
         rc=0;
+        if (model_like) {
+            // Separate a warmed graph from allocation, uploads and readback.
+            // Direct backend allocation preserves the input leaves between runs.
+            double ms[3] = {};
+            std::vector<float> repeat_output(output.size());
+            for (double & sample : ms) {
+                const auto start=std::chrono::steady_clock::now();
+                if (ggml_backend_graph_compute(backend,graph)!=GGML_STATUS_SUCCESS) { rc=1; break; }
+                ggml_backend_synchronize(backend);
+                sample=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+                ggml_backend_tensor_get(y,repeat_output.data(),0,repeat_output.size()*sizeof(float));
+                if (repeat_output != output) { std::puts("FAIL repeated graph output changed"); rc=1; break; }
+            }
+            if (!rc) {
+                std::sort(ms,ms+3);
+                std::printf("%s warm_graph_ms median=%.3f min=%.3f max=%.3f\n",ggml_backend_name(backend),ms[1],ms[0],ms[2]);
+            }
+        }
     }
     ggml_backend_buffer_free(buffer); ggml_free(c); return rc;
 }

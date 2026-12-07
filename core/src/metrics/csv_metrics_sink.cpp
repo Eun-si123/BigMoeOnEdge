@@ -90,7 +90,7 @@ public:
                      "prefill_cpu_s=%.3f prefill_read_mib=%.1f prefill_io_s=%.3f "
                      "prefill_stall_s=%.3f prefill_mgmt_s=%.3f "
                      "prefill_dev_tokens=%d prefill_dev_nodes=%lld prefill_dev_read_mib=%.1f prefill_dev_stall_s=%.3f "
-                     "prefill_dev_cache_mib=%.1f "
+                     "prefill_dev_cache_mib=%.1f prefill_dense_upload_mib=%.1f prefill_dense_upload_s=%.3f prefill_dense_upload_writes=%llu "
                      "row_table_MiB=%.1f row_resident_MiB=%.1f row_rows=%lld row_reads=%lld "
                      "row_read_MiB=%.1f row_evictions=%lld row_io_errors=%lld\n",
                      s.n_generated, s.s_per_token, s.tokens_per_second, s.moe_read_mib, s.moe_io_seconds,
@@ -109,7 +109,8 @@ public:
                      s.moe_adopt_s_per_token, s.cache_evictions, s.cache_rereads, s.prefill_cpu_seconds,
                      s.prefill_read_mib, s.prefill_io_seconds, s.prefill_stall_seconds, s.prefill_mgmt_seconds,
                      s.prefill_device_tokens, s.prefill_device_nodes, s.prefill_device_read_mib,
-                     s.prefill_device_stall_seconds, s.prefill_device_cache_mib, s.row_table_mib, s.row_resident_mib,
+                     s.prefill_device_stall_seconds, s.prefill_device_cache_mib, s.prefill_dense_upload_mib,
+                     s.prefill_dense_upload_seconds, (unsigned long long) s.prefill_dense_upload_writes, s.row_table_mib, s.row_resident_mib,
                      s.row_rows, s.row_slab_reads, s.row_read_mib, s.row_evictions, s.row_io_errors);
         std::fflush(f_);
     }

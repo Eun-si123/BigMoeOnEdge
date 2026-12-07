@@ -673,11 +673,17 @@ void DeviceExpertArena::schedule_dense(int il) {
         for (int i : streamed) {
             const size_t j = (size_t) i;
             ggml_tensor * w = D.twin[j];
+            const auto t0 = std::chrono::steady_clock::now();
+            const size_t bytes = ggml_nbytes(w);
             if (stream_upload_) {
-                if (!stream_upload_(w, D.allocation_extra[j], D.src[j], ggml_nbytes(w))) failed_ = true;
+                if (!stream_upload_(w, D.allocation_extra[j], D.src[j], bytes)) failed_ = true;
             } else {
-                ggml_backend_tensor_set(w, D.src[j], 0, ggml_nbytes(w));
+                ggml_backend_tensor_set(w, D.src[j], 0, bytes);
             }
+            serial_dense_bytes_ += bytes;
+            ++serial_dense_writes_;
+            serial_dense_ns_ += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count();
         }
         dense_remaining_[(size_t) il] = 0;
         return;

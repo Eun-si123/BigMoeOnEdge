@@ -184,6 +184,11 @@ struct RunSummary {
     // What the arena copied from the expert cache instead of reading it (PrefillDeviceConfig::
     // from_cache): the experts a device prefill did NOT read from flash. Zero without an arena.
     double prefill_device_cache_mib = 0.0;
+    // Serial dense upload attempts, including repack and queue waits, within this turn.
+    // Subset of prefill wall time; overlaps arena stall, so do not add the two.
+    double prefill_dense_upload_mib = 0.0;
+    double prefill_dense_upload_seconds = 0.0;
+    uint64_t prefill_dense_upload_writes = 0;
     // The prefill device this session was asked for at load (RunConfig::prefill), "" where none was;
     // and, where it was asked and the session does not hold it, why (MeasuredKnobs::PrefillWord::why:
     // missing, open, no-room, failed, mismatch, layout). With prefill_device_tokens 0 these say whether a

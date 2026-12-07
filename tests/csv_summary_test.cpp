@@ -53,6 +53,9 @@ int main(int argc, char ** argv) {
     s.prefill_device_nodes = 4321;
     s.prefill_device_read_mib = 18432.04;     // %.1f -> 18432.0
     s.prefill_device_stall_seconds = 0.12345; // %.3f -> 0.123
+    s.prefill_dense_upload_mib = 321.75;
+    s.prefill_dense_upload_seconds = 1.2346;
+    s.prefill_dense_upload_writes = 123;
     sink->on_summary(s);
     sink.reset(); // the destructor closes and flushes the file
 
@@ -73,6 +76,9 @@ int main(int argc, char ** argv) {
         expect_key(summary, "prefill_dev_nodes", "4321");
         expect_key(summary, "prefill_dev_read_mib", "18432.0");
         expect_key(summary, "prefill_dev_stall_s", "0.123");
+        expect_key(summary, "prefill_dense_upload_mib", "321.8");
+        expect_key(summary, "prefill_dense_upload_s", "1.235");
+        expect_key(summary, "prefill_dense_upload_writes", "123");
     }
     std::remove(out.c_str());
     return failures ? 1 : 0;

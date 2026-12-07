@@ -171,6 +171,9 @@ public:
     bool failed() const { return failed_.load(); }
     uint64_t read_bytes() const { return read_bytes_.load(); }
     uint64_t cache_bytes() const { return cache_bytes_.load(); } // copied from the expert cache
+    uint64_t serial_dense_bytes() const { return serial_dense_bytes_; }
+    uint64_t serial_dense_writes() const { return serial_dense_writes_; }
+    double serial_dense_seconds() const { return serial_dense_ns_ * 1e-9; }
     double stall_seconds() const { return stall_ns_.load() * 1e-9; }
     size_t slot_bytes() const { return slot_bytes_; }
     int n_slots() const { return n_slots_; }
@@ -322,6 +325,8 @@ private:
     std::atomic<uint64_t> cache_bytes_{0};
     const ExpertStreamSource * cache_ = nullptr;
     std::atomic<uint64_t> stall_ns_{0};
+    // Graph thread only: serial upload wall time, including the initial two layers.
+    uint64_t serial_dense_bytes_ = 0, serial_dense_writes_ = 0, serial_dense_ns_ = 0;
 };
 
 } // namespace bmoe

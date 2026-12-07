@@ -3172,6 +3172,8 @@ struct Session::Impl::Turn {
     uint64_t arena_read0 = 0;
     uint64_t arena_cache0 = 0;
     double arena_stall0 = 0.0;
+    uint64_t dense_bytes0 = 0, dense_writes0 = 0;
+    double dense_seconds0 = 0.0;
     long long prefill_device_nodes = 0;
     double prefill_seconds = 0.0;
     const float * logits = nullptr;
@@ -3661,6 +3663,9 @@ struct Session::Impl::Turn {
         arena_read0 = im.prefill ? im.prefill->arena_read_bytes() : 0;
         arena_cache0 = im.prefill ? im.prefill->arena_cache_bytes() : 0;
         arena_stall0 = im.prefill ? im.prefill->arena_stall_seconds() : 0.0;
+        dense_bytes0 = im.prefill ? im.prefill->serial_dense_bytes() : 0;
+        dense_writes0 = im.prefill ? im.prefill->serial_dense_writes() : 0;
+        dense_seconds0 = im.prefill ? im.prefill->serial_dense_seconds() : 0.0;
         const long long device_nodes0 = im.hook->device_nodes();
         const int turn = ++im.checkpoint_turn;
         const detail::ContextCheckpoints::Stops stops{&user_starts, n_prompt, pf_step, (int) llama_n_ubatch(ctx)};
@@ -4290,6 +4295,9 @@ struct Session::Impl::Turn {
             s.prefill_device_read_mib = (double) (im.prefill->arena_read_bytes() - arena_read0) / (1024.0 * 1024.0);
             s.prefill_device_stall_seconds = im.prefill->arena_stall_seconds() - arena_stall0;
             s.prefill_device_cache_mib = (double) (im.prefill->arena_cache_bytes() - arena_cache0) / (1024.0 * 1024.0);
+            s.prefill_dense_upload_mib = (double) (im.prefill->serial_dense_bytes() - dense_bytes0) / (1024.0 * 1024.0);
+            s.prefill_dense_upload_writes = im.prefill->serial_dense_writes() - dense_writes0;
+            s.prefill_dense_upload_seconds = im.prefill->serial_dense_seconds() - dense_seconds0;
         }
         s.prefill_cpu_seconds = prefill_tally.cpu_seconds;
         s.prefill_read_mib = prefill_tally.read_mib;

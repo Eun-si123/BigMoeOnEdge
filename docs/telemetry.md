@@ -883,3 +883,10 @@ scripts/decode-analyze.py compute ct.csv --layers   # share by op, fault attribu
 scripts/decode-analyze.py io io.csv --adjacent      # latency percentiles, size/bandwidth, lanes,
                                                     # and the coalescing ceiling
 ```
+
+Serial dense prefill uploads (not asynchronous loader throughput):
+`prefill_dense_upload_mib` counts logical bytes attempted, `prefill_dense_upload_writes`
+counts attempted writes, and `prefill_dense_upload_s` is wall time in those serial
+uploads including repacking and queue synchronization. Initial graph fills are
+included. These are per-turn deltas; upload time is a subset of prefill wall time
+and overlaps `prefill_dev_stall_s`. Do not sum the two. Zero on nonserial paths.

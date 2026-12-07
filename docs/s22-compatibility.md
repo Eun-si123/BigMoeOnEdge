@@ -801,3 +801,29 @@ standalone and model-style RMS+scale normalization). The 24-case CPU control,
 trace and answer tests passed; eight strict OpenCL C kernel specializations
 passed offline syntax checks. This is not confirmation of actual Adreno
 correctness or performance; the 90% model gate remains unchanged.
+
+### Adreno performance follow-up (2026-12-08)
+
+The user reports the GDN-correctness update loaded the model and generated at
+TG 2.4 tok/s / PP 14 tok/s; an earlier CPU run was PP 13.3 tok/s. Exact prompt,
+cache state, GPU device-node counters and final confirmation metrics were not
+provided, so these observations are not a controlled speedup measurement.
+
+The eight-lane workgroup reduction now reads an immutable local-memory snapshot
+and evaluates the identical per-lane XOR addition tree (4,2,1) directly. This
+reduces full workgroup barriers from seven to two per reduction while preserving
+strict FP32, one column per group and no vendor shuffle. A host test parses the
+actual kernel expression and checks 131072 float32 lane results bit-for-bit
+against the prior butterfly. Both 128-dimension OpenCL C specializations pass
+syntax checks. Other lane widths retain the previous reduction.
+
+New serial dense upload telemetry includes attempted logical bytes, write count
+and wall time, including initial graph uploads, repacking and queue waits. It is
+not flash read bandwidth, and it overlaps the existing arena stall counter.
+Available in CLI BMOE_DONE, server done JSON and CSV; Android already has Copy
+figures below a completed answer. The JSON also reports decode-only cache hits.
+The six model-like diagnostic graphs now time three warmed repetitions, excluding
+uploads and readback, and require unchanged outputs on each repeat. These are
+isolated graph wall times, not whole-model GDN timings. Actual Adreno throughput
+and accuracy of this performance candidate still require measurement; the
+previous correctness build remains available as rollback.
