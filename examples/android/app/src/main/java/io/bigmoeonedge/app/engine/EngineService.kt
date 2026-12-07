@@ -39,9 +39,6 @@ class ServerProcess(private val ctx: Context) {
     @Volatile var process: Process? = null
         private set
 
-    /** The last lines the server wrote to stderr: what to show when it dies. */
-    private val errTail = StringBuilder()
-
     /**
      * Start the server, always with [apiKey] required: loopback on a phone is reachable by every
      * installed app, and without a key any of them could read a conversation off the event stream.
@@ -98,13 +95,14 @@ class ServerProcess(private val ctx: Context) {
         pb.directory(dataDir)
         val p = pb.start()
         process = p
-        errTail.setLength(0)
-        thread(name = "bmoe-server-err") {
+        // One bounded tail per process: an old reader cannot overwrite a new launch.
+        val errTail = StringBuilder()
+        val errReader = thread(name = "bmoe-server-err") {
             try {
                 BufferedReader(InputStreamReader(p.errorStream)).forEachLine { line ->
                     synchronized(errTail) {
                         errTail.append(line).append('\n')
-                        if (errTail.length > 6000) errTail.delete(0, errTail.length - 4000)
+                        if (errTail.length > 32768) errTail.delete(0, errTail.length - 32768)
                     }
                 }
             } catch (_: Throwable) {
@@ -130,6 +128,9 @@ class ServerProcess(private val ctx: Context) {
             } catch (_: Throwable) {
             }
             val code = runCatching { p.waitFor() }.getOrDefault(-1)
+            // Drain the final stderr records before reporting the crash. A bounded
+            // wait avoids hanging if a descendant happens to keep the pipe open.
+            runCatching { errReader.join(1000L) }
             if (process === p) process = null
             onExit(code, synchronized(errTail) { errTail.toString() })
         }

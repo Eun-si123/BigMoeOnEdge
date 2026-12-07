@@ -1692,7 +1692,7 @@ flowchart TD
 - parent: `open.prefill.open`
 - when: opening, streaming
 - code: `core/src/engine/prefill_path.cpp` · `PrefillPath::open_arena`
-- condition: `if (cfg.test_host_experts) {`
+- condition: `if (cfg.test_host_experts || opencl) {`
 - The arena takes the experts one at a time into its slots → they ride the slots.
 - It refuses the device's layout of them (padded past an expert's share, or not addressable per
   expert) → the arena opens without expert slots: the layers' other weights ride the dense slots,

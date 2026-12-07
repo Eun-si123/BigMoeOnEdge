@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 Semantic Versioning.
 
+## [Unreleased]
+
+- Experimental OpenCL dense-slot upload: preserve backend metadata identity during quantized reuploads, serialize upload and graph execution, and release completed conversion events. Unsupported weights remain on the host.
+- Android: retain a bounded per-process stderr tail across engine restarts; expose a copy action and reset the loading timer on exit.
+- Add ownership, repeated OpenCL upload/math, and serialized RPC arena regression gates. Native host builds and RPC gates pass; actual Adreno validation is pending.
+
 ## [0.50.2] - 2026-11-27
 
 ### Changed

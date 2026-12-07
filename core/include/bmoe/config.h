@@ -627,6 +627,8 @@ struct PrefillDeviceConfig {
     // init_host_experts), the way a device whose layout the expert slots cannot address is opened, so
     // the gate can check that path on a backend that would take the slots.
     bool test_host_experts = false;
+    // TEST ONLY: exercise serialized dense-slot fills through the RPC fixture.
+    bool test_serial_dense = false;
 
     static constexpr int min_tokens_floor = 2; // decode is one token wide; this keeps the shapes apart
 

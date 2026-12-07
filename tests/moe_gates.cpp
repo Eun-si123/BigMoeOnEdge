@@ -1561,6 +1561,7 @@ int main(int argc, char ** argv) {
                 int slots = 2;             // expert slots on the device (PrefillDeviceConfig::slots)
                 bool on_demand = false;    // slots built per prefill, their memory the cache's otherwise
                 bool host_experts = false; // no expert slots: the experts' matmuls stay on the CPU
+                bool serial_dense = false;
             };
             const Variant variants[] = {
                 {"G17a arena, cache off, 4 loaders", 0, 4, 0},
@@ -1590,6 +1591,8 @@ int main(int argc, char ** argv) {
                 {"G17j arena, experts on the host, cache off", 0, 4, 0, false, false, 2, false, true},
                 {"G17j arena, experts on the host, small forced cache", 2, 4, 0, false, false, 2, false, true},
                 {"G17j arena, experts on the host, slowed loader", 0, 1, 20000, false, false, 2, false, true},
+                {"G17k arena, experts on the host, serialized dense fills", 0, 1, 0, false, false, 2, false, true, true},
+                {"G17k arena, serialized fills, small forced cache", 2, 1, 0, false, false, 2, false, true, true},
             };
             // Greedy text alone is a weak witness here: on the tiny model a slot holding the wrong
             // layer's experts can still produce the same few tokens (measured, with the barrier
@@ -1617,6 +1620,7 @@ int main(int argc, char ** argv) {
                 c.prefill.slots = v.slots;
                 c.prefill.slots_on_demand = v.on_demand;
                 c.prefill.test_host_experts = v.host_experts;
+                c.prefill.test_serial_dense = v.serial_dense;
                 std::unique_ptr<Session> vs = Session::open(session_config_from(c), open_err);
                 if (!vs && v.sabotage) {
                     // The load's own comparison with the host refused the device: caught, and sooner.

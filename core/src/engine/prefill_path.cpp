@@ -136,14 +136,18 @@ bool PrefillPath::open(llama_context * ctx,
 
     dev_ = std::make_unique<PrefillDevice>();
     std::string perr;
+    log_printf(LogLevel::Info, "prefill-device %s: initialize layer weights", cfg.device.c_str());
     if (!dev_->init(devs_[0], layer_weights, hook.non_matrix_weights(), perr)) return fail(": " + perr);
     std::string state_where;
+    log_printf(LogLevel::Info, "prefill-device %s: initialize model state", cfg.device.c_str());
     if (!dev_->init_state(devs_[0], hook.captured_state_objects(), state_where, perr)) return fail(": " + perr);
     log_printf(LogLevel::Info, "prefill-device model state: %.1f MiB in %s",
                (double) dev_->state_bytes() / (1024.0 * 1024.0), state_where.c_str());
+    log_printf(LogLevel::Info, "prefill-device %s: initialize arena", cfg.device.c_str());
     if (moe.enabled && !open_arena(cfg, moe, dense_per_layer, err)) return false;
     hook.count_device_nodes(true);
 
+    log_printf(LogLevel::Info, "prefill-device %s: reservation decode (%d tokens)", cfg.device.c_str(), cfg.min_tokens);
     if (!reserve_on_device(ctx, vocab, cfg.min_tokens)) return fail(": the device-placed reservation decode failed");
     log_printf(LogLevel::Info, "prefill-device %s: %zu layer tensors, %.1f MiB copied; graphs >= %d tokens run there",
                cfg.device.c_str(), dev_->n_tensors(), (double) dev_->bytes() / (1024.0 * 1024.0), cfg.min_tokens);
@@ -156,8 +160,10 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
                              std::string & err) {
     arena_ = std::make_unique<DeviceExpertArena>();
     std::string perr;
+    const auto reg = ggml_backend_dev_backend_reg(devs_[0]);
+    const bool opencl = reg && std::strcmp(ggml_backend_reg_name(reg), "OpenCL") == 0;
     // dt:open.prefill.host-experts
-    if (cfg.test_host_experts) {
+    if (cfg.test_host_experts || opencl) {
         if (!arena_->init_host_experts(devs_[0], perr)) {
             err = "prefill device " + cfg.device + " arena: " + perr;
             return false;
@@ -181,6 +187,7 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
     }
     arena_layers_.clear();
     arena_->set_test_delay_us(cfg.test_load_delay_us);
+    arena_->set_test_serial_dense(cfg.test_serial_dense);
     arena_->set_routed(cfg.routed, cfg.routed_full_frac);
     arena_->set_cache(cfg.from_cache ? cache_read_ : nullptr);
     arena_->set_test_skip_demand(cfg.test_routed_skip_demand);

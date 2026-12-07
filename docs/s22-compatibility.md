@@ -680,3 +680,43 @@ which is account-walled and not redistributable, so a build here cannot include 
 `437dde482`, `525db2870`, `2246879d7`, `ffdc6ccd9`, `2c4e1e569`, `7d59f7581`, `0d86165c1`, `49852130f`, `80c45a184` on `Eun-si123/llama.cpp`
 `s22/vk-device-api-gate`, on top of the two upstream hooks (`docs/seam.md`). Unverified on an Adreno
 730. No release or speed claim follows from these changes alone.
+
+## V15 OpenCL load regression investigation (2026-12-08)
+
+Base engine 0c1d7249, dependency 80c45a184. A stock Adreno 730 phone loads
+Qwen3.6-35B-A3B Q4_K_M with prefill device unset (CPU), but exits 139 with
+GPUOpenCL explicitly selected during initialization. The restart obscured stderr;
+there is no native stack trace yet. The existing plan records the failed device.
+
+The source exposes two credible defects: OpenCL quantized `set_tensor` replaces
+`extra` with a typed object, whereas streamed arena aliases copy the earlier pointer
+and subsequent writes assume generic allocation metadata. Also the dense uploader
+and compute thread share mutable backend command state. The experimental patch fixes
+these by stable typed metadata, retaining the original allocation metadata, releasing
+completed conversion events, and serialized dense refills. Unsupported matrix formats
+are left on the CPU without requantization. Expert streaming remains CPU-based.
+This may add load time and reduce overlap; no speedup is claimed.
+
+Validation: Linux native OpenCL module compiled with Adreno kernel support; host
+CTest 12 passed, one real OpenCL test skipped (no ICD platform). G17k serial refill
+on RPC passed including bit-identical perplexity across the tiny model fixtures.
+`opencl_stream_extra` checks ownership transfer and bounded wrapper recycling;
+`opencl_stream_upload` repeats alternating weights with the same graph alias and
+checks reference NMSE at widths 1/32/512 for Q4_K/Q5_K/Q6_K/Q4_0/Q8_0, with
+upload and compute timing separately. A CPU RPC pass is not an Adreno pass.
+Android stderr copy is an in-app runtime record, not a native tombstone or durable file.
+
+Real-device acceptance: require the actual-device upload test (not a skip), then
+three model loads with explicit GPUOpenCL, positive GPU node count, no crash, and
+CPU/GPU answer checks. Compare the same 1910-token prompt, context, cache and thread
+configuration with the CPU baseline (143.5 s, 13.3 tok/s), and measure decode
+separately. If it still crashes, copy the retained stderr and collect the native
+Android crash buffer/tombstone. Keep model files and existing app data intact.
+
+Decode remains a separate task: a streamed dense refill per token moves the whole
+set of dense weights repeatedly; width-1 graphs also share reservation/reuse
+constraints with CPU decode. A resident subset or a validated zero-copy mechanism
+and distinct placement-safe graph lifetime are necessary before enabling it.
+The existing Vulkan tile sweep and pipeline audit are retained; real-device timing
+and numerical results must justify any next kernel/tile change rather than forcing
+another unmeasured tile. Do not weaken the planner's correctness or speed gates.

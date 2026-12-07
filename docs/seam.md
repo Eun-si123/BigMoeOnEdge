@@ -432,3 +432,18 @@ workgroup 16 on Qualcomm's proprietary driver, whose compiler refuses them at 32
 Qualcomm's proprietary driver, the families of pipelines its compiler refuses and routes those ops
 around them (a mat-vec to the matmul, a get_rows or copy to the CPU), and reverts the fifth. Again
 backend-only: no engine API changes.
+
+## OpenCL streamed dense-slot seam (V15 follow-up)
+
+The optional registry functions `ggml_backend_opencl_stream_upload_supports` and
+`ggml_backend_opencl_stream_upload` are downstream backend extensions. The arena saves
+allocation-time metadata before the first upload, initializes each supported streamed
+matrix's final metadata before graph aliases are formed, and passes that allocation
+metadata back on each refill. The backend transfers newly created quant-specific
+resources into the first typed metadata object, retaining its address and recycling
+the temporary wrapper. This prevents treating quant-specific metadata as a generic
+allocation descriptor on a repeat write. This interface requires the caller to own the
+allocation and serialize calls with graph execution; it is not a general tensor-copy API.
+OpenCL dense uploads run on the graph thread. Unsupported quantization and matmul types
+remain on the CPU. Old OpenCL modules without the extension are refused rather than
+using the unsafe slot path. The change is not proof of the original phone crash cause.

@@ -401,6 +401,8 @@ data class EngineUi(
      * loaded until the next load begins, since the restarted engine has no model and no error of its own.
      */
     val crashNote: String? = null,
+    /** The last native exit and bounded stderr tail, retained across engine restarts. */
+    val crashReport: String? = null,
     /** How the running server was started: on the network with the key, or on loopback. */
     val shared: Boolean = false,
     /** The port the running server took (ListenPort), once it has: null while it starts. */
@@ -556,7 +558,8 @@ object Engine {
         if (launch != currentLaunch) return false // a server already stopped or replaced
         recorder?.close()
         val why = if (code == 0) "The engine stopped." else "The engine process ended (exit $code)."
-        val tail = stderrTail.trim().takeLast(1500)
+        val fullTail = stderrTail.trim().takeLast(32768)
+        val tail = fullTail.takeLast(1500)
         val now = SystemClock.elapsedRealtime()
         val again = code != 0 && serving && (lastCrashRestart == 0L || now - lastCrashRestart > CRASH_RESTART_GAP_MS)
         if (again) lastCrashRestart = now
@@ -565,6 +568,8 @@ object Engine {
                 serverUp = false,
                 serverError = if (tail.isEmpty()) why else "$why\n$tail",
                 info = null,
+                loadStartedAt = 0L,
+                crashReport = if (code != 0) "$why\n$fullTail".trimEnd() else it.crashReport,
                 crashNote = if (again) "The engine stopped unexpectedly (exit $code) and was started again." else it.crashNote,
             )
         }

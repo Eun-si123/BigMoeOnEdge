@@ -80,6 +80,7 @@ public:
     // pads each one) or cannot compute them (it has no MUL_MAT_ID for their type on this GPU). One
     // loader: dense fills are copies, and a backend's write may not be safe from two threads at once.
     bool init_host_experts(ggml_backend_dev_t dev, std::string & err);
+    void set_test_serial_dense(bool on) { if (on) serial_dense_ = true; }
     bool host_experts() const { return host_experts_; }
 
     // `on_demand` (init): the expert slots are not held for the session. acquire() builds them
@@ -211,6 +212,7 @@ private:
         std::vector<ggml_tensor *> twin; // their places: dense slot il % 2, or the resident buffer
         std::vector<int> streamed;       // which of them a graph writes again (the matrices)
         std::vector<const void *> src;   // host bytes, taken at init: t is rebound while filling
+        std::vector<void *> allocation_extra; // backend allocation metadata, before repacking
         std::vector<ggml_backend_buffer_t> host_buffer;
         std::vector<void *> host_data, host_extra;
         // A weight whose type the device's matmul does not take is carried in one it does (see
@@ -263,6 +265,11 @@ private:
     // The slots' layout, kept so they can be built again (build_slots): what init worked out once.
     bool layout_refused_ = false;
     bool host_experts_ = false;
+    bool serial_dense_ = false;
+    using StreamUpload = bool (*)(ggml_tensor *, void *, const void *, size_t);
+    using StreamUploadSupports = bool (*)(ggml_type);
+    StreamUpload stream_upload_ = nullptr;
+    StreamUploadSupports stream_upload_supports_ = nullptr;
     bool on_demand_ = false;
     ggml_backend_dev_t dev_ = nullptr;
     ggml_backend_buffer_type_t buft_ = nullptr;

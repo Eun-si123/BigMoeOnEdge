@@ -1,5 +1,7 @@
 #include "device_arena.h"
 
+#include "bmoe/log.h"
+
 #include "../io/platform_io.h"
 
 #include "ggml-alloc.h"
@@ -261,6 +263,20 @@ bool DeviceExpertArena::init_host_experts(ggml_backend_dev_t dev, std::string & 
         return false;
     }
     host_experts_ = true;
+    // The OpenCL SoA upload seam is opt-in: this backend cannot be treated as
+    // a byte-addressed buffer. Refuse old modules instead of entering UB.
+    const auto reg = ggml_backend_dev_backend_reg(dev);
+    if (reg && std::strcmp(ggml_backend_reg_name(reg), "OpenCL") == 0) {
+        stream_upload_ = reinterpret_cast<StreamUpload>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_opencl_stream_upload"));
+        stream_upload_supports_ = reinterpret_cast<StreamUploadSupports>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_backend_opencl_stream_upload_supports"));
+        if (!stream_upload_ || !stream_upload_supports_) {
+            err = "OpenCL module lacks the stable streamed-weight upload seam";
+            return false;
+        }
+        serial_dense_ = true;
+    }
     dev_ = dev;
     buft_ = ggml_backend_dev_buffer_type(dev);
     align_ = ggml_backend_buft_get_alignment(buft_);
@@ -269,9 +285,19 @@ bool DeviceExpertArena::init_host_experts(ggml_backend_dev_t dev, std::string & 
 }
 
 bool DeviceExpertArena::init_dense(ggml_backend_dev_t dev,
-                                   const std::vector<std::vector<ggml_tensor *>> & per_layer,
+                                   const std::vector<std::vector<ggml_tensor *>> & input_layers,
                                    const std::unordered_set<const ggml_tensor *> & non_matrix,
                                    std::string & err) {
+    auto per_layer = input_layers;
+    if (stream_upload_supports_) {
+        // Unsupported formats stay on the CPU; do not silently requantize
+        // or allocate a second copy of every dense matrix on the host.
+        for (auto & layer : per_layer)
+            layer.erase(std::remove_if(layer.begin(), layer.end(), [&](ggml_tensor * t) {
+                return !stream_upload_supports_(t->type) ||
+                       (!non_matrix.count(t) && !device_matmul_takes(dev, t->type, t));
+            }), layer.end());
+    }
     size_t n_tensors = 0;
     for (const auto & v : per_layer)
         n_tensors += v.size();
@@ -302,7 +328,7 @@ bool DeviceExpertArena::init_dense(ggml_backend_dev_t dev,
             size_t sz[2] = {0, 0};
             for (ggml_tensor * t : per_layer[il]) {
                 const bool data = non_matrix.count(t) != 0;
-                const ggml_type dt = data ? t->type : device_type_for(dev, t);
+                const ggml_type dt = data || stream_upload_ ? t->type : device_type_for(dev, t);
                 dtype[il].push_back(dt);
                 ggml_context * c = ggml_init(sp);
                 ggml_tensor * shaped = ggml_new_tensor(c, dt, GGML_MAX_DIMS, t->ne);
@@ -352,6 +378,9 @@ bool DeviceExpertArena::init_dense(ggml_backend_dev_t dev,
         ggml_tallocr matrices = {};
         if (dense_slot_[0][il % 2]) matrices = ggml_tallocr_new(dense_slot_[0][il % 2]);
         DenseLayer & D = dense_[il];
+        if (stream_upload_)
+            log_printf(LogLevel::Info, "prefill-device: prepare dense layer %zu/%zu (%zu tensors)",
+                       il + 1, per_layer.size(), per_layer[il].size());
         for (size_t j = 0; j < per_layer[il].size(); ++j) {
             ggml_tensor * t = per_layer[il][j];
             const ggml_type dt = dtype[il][j];
@@ -361,6 +390,16 @@ bool DeviceExpertArena::init_dense(ggml_backend_dev_t dev,
             if (ggml_tallocr_alloc(data ? &resident : &matrices, w) != GGML_STATUS_SUCCESS) {
                 err = std::string("cannot place ") + t->name + " in its dense slot";
                 return false;
+            }
+            D.allocation_extra.push_back(w->extra);
+            if (!data && stream_upload_) {
+                // Establish every quant object's address before any graph aliases
+                // the twins. Slots overlap, so only the metadata survives this
+                // initialization; begin_graph refills the actual first layer.
+                if (!stream_upload_(w, w->extra, t->data, ggml_nbytes(w))) {
+                    err = std::string("cannot prepare streamed weight ") + t->name;
+                    return false;
+                }
             }
             if (data) {
                 // Written here, on the loading thread, before any graph runs. A backend may make a
@@ -627,6 +666,22 @@ void DeviceExpertArena::schedule_dense(int il) {
     const std::vector<int> & streamed = dense_[(size_t) il].streamed;
     const int n = (int) streamed.size();
     dense_remaining_[(size_t) il] = n;
+    if (serial_dense_) {
+        // Called only before a graph or from its synchronized eval callback.
+        // No OpenCL driver calls from the arena worker while kernels are queued.
+        const DenseLayer & D = dense_[(size_t) il];
+        for (int i : streamed) {
+            const size_t j = (size_t) i;
+            ggml_tensor * w = D.twin[j];
+            if (stream_upload_) {
+                if (!stream_upload_(w, D.allocation_extra[j], D.src[j], ggml_nbytes(w))) failed_ = true;
+            } else {
+                ggml_backend_tensor_set(w, D.src[j], 0, ggml_nbytes(w));
+            }
+        }
+        dense_remaining_[(size_t) il] = 0;
+        return;
+    }
     in_flight_ += n;
     for (int i : streamed) {
         Task t;
@@ -793,7 +848,7 @@ void DeviceExpertArena::worker(int lane) {
             // Host-resident bytes: a copy (and the backend's repack), no flash read.
             const DenseLayer & D = dense_[(size_t) task.k];
             ggml_backend_tensor_set(D.twin[(size_t) task.p], D.src[(size_t) task.p], 0,
-                                    ggml_nbytes(D.t[(size_t) task.p]));
+                                    ggml_nbytes(D.twin[(size_t) task.p]));
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 --dense_remaining_[(size_t) task.k];

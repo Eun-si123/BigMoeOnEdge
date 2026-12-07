@@ -133,6 +133,12 @@ fun SwitchRow(label: String, description: String?, checked: Boolean, enabled: Bo
 fun EngineDown(engine: io.bigmoeonedge.app.engine.EngineUi) {
     val context = androidx.compose.ui.platform.LocalContext.current
     engine.crashNote?.let { Text(it, color = tokens.muted, fontSize = 13.sp) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    engine.crashReport?.let { report ->
+        OutlinedButton(shape = Corner, onClick = {
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
+        }) { Text("Copy last crash log") }
+    }
     if (engine.serverUp) return
     val why = engine.serverError?.lineSequence()?.firstOrNull()?.take(120)
     if (why == null) {
