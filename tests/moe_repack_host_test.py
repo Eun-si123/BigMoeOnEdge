@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Execute the actual six scalar OpenCL kernels as host C++ with simulated IDs.
+Independent byte-layout oracle; not a driver or OpenCL runtime test.
+"""
+import os
+import pathlib
+import re
+import subprocess
+import tempfile
+
+root = pathlib.Path(__file__).resolve().parents[1]
+src = (root / "third_party/llama.cpp/ggml/src/ggml-opencl/kernels/cvt.cl").read_text()
+
+def body(name, prefix):
+    a = src.index(prefix + name + "(")
+    start = src.index("{", a)
+    depth = 1
+    i = start + 1
+    while depth:
+        depth += (src[i] == "{") - (src[i] == "}")
+        i += 1
+    return src[a:i]
+
+preamble = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <random>
+#include <cstdlib>
+#include <type_traits>
+using uchar=uint8_t; using uint=uint32_t; using half=uint16_t;
+#define __global
+#define kernel
+#define QK_K 256
+#define K_SCALE_SIZE 12
+static uint ids[3];
+static uint get_global_id(uint n){return ids[n];}
+"""
+blocks = "\n".join(re.search(r"struct block_q" + k + r"_K\s*\{[^}]+\};", src).group() for k in ("4", "5", "6"))
+kernels = "\n".join([body("trans4_pack_word", "static inline uint "), body("trans4_restore_word", "static inline void ")] +
+    [body("kernel_" + op + "_block_q" + k + "_k_trans4_ns", "kernel void ") for k in ("4","5","6") for op in ("convert","restore")])
+harness = r"""
+static void require(bool x){if(!x){std::fprintf(stderr,"FAIL repack layout/roundtrip\n");std::exit(1);}}
+static std::mt19937 rng(730);
+template<class B> void fixture(int k,int rows,int experts){
+    constexpr bool q4=std::is_same_v<B,block_q4_K>;
+    constexpr bool q5=std::is_same_v<B,block_q5_K>;
+    constexpr int scales=q4||q5?12:16;
+    constexpr int high=q4?0:q5?8:16;
+    int kb=k/256,n=kb*rows*experts;
+    std::vector<B> a(n),out(n);
+    for(auto & b:a){
+        auto p=reinterpret_cast<unsigned char*>(&b);
+        for(size_t i=0;i<sizeof(B);++i)p[i]=uint8_t(rng());
+        b.d &= 0x7bff;
+        if constexpr(q4||q5)b.dm &= 0x7bff;
+    }
+    std::vector<uint> q(n*32,0xdeadbeef),h(n*high,0xdeadbeef);
+    std::vector<half>d(n),dm(n);
+    std::vector<uchar>s(n*scales);
+    auto visit=[&](auto fun){
+        for(ids[2]=0;ids[2]<uint(experts);++ids[2])
+        for(ids[1]=0;ids[1]<uint(kb);++ids[1])
+        for(ids[0]=0;ids[0]<uint(rows+3);++ids[0])fun();
+    };
+    visit([&]{
+        if constexpr(q4)kernel_convert_block_q4_k_trans4_ns(a.data(),q.data(),d.data(),dm.data(),s.data(),k,rows,15,240);
+        else if constexpr(q5)kernel_convert_block_q5_k_trans4_ns(a.data(),q.data(),h.data(),d.data(),dm.data(),s.data(),k,rows,15,240);
+        else kernel_convert_block_q6_k_trans4_ns(a.data(),q.data(),h.data(),d.data(),reinterpret_cast<char*>(s.data()),k,rows,15,240);
+    });
+    for(int e=0;e<experts;++e)for(int r=0;r<rows;++r)for(int b=0;b<kb;++b){
+        auto & x=a[(e*rows+r)*kb+b];
+        int base=(e*kb+b)*rows+r;
+        require(d[base]==x.d);
+        if constexpr(q4||q5)require(dm[base]==x.dm);
+        const uchar * raw;
+        const uchar * sc;
+        if constexpr(q4){raw=x.q;sc=x.s;}
+        else if constexpr(q5){raw=x.qs;sc=x.s;}
+        else {raw=x.ql;sc=reinterpret_cast<const uchar*>(x.scales);}
+        require(std::memcmp(s.data()+((e*rows+r)*kb+b)*scales,sc,scales)==0);
+        // Independently enumerate destination bytes; compare the exact layout
+        // consumed by the existing matmul kernels, not just an inverse pair.
+        for(int j=0;j<128;++j){
+            int segment=j/16, ix=j%16;
+            int group=q4||q5?segment/2:((segment/4)*2+segment%2);
+            bool hi=q4||q5?segment%2:segment%4>=2;
+            uchar x0=raw[group*32+2*ix],x1=raw[group*32+2*ix+1];
+            uchar expected=hi?(x0/16+(x1/16)*16):(x0%16+(x1%16)*16);
+            uint word=q[(e*kb+b)*rows*32+(j/4)*rows+r];
+            require(uchar(word>>(8*(j%4)))==expected);
+        }
+        if constexpr(q5){
+            for(int bit=0;bit<8;++bit){
+                uint expected=0;
+                for(int z=0;z<32;++z)expected|=uint((x.qh[z]>>bit)&1)<<z;
+                require(h[(e*kb+b)*rows*8+bit*rows+r]==expected);
+            }
+        }else if constexpr(!q4){
+            for(int j=0;j<16;++j){
+                uint expected=0;
+                for(int z=0;z<16;++z){
+                    int offset=j/8*32+j%2*16+z;
+                    expected|=uint((x.qh[offset]>>(2*((j/2)%4)))&3)<<(2*z);
+                }
+                require(h[(e*kb+b)*rows*16+j*rows+r]==expected);
+            }
+        }
+    }
+    visit([&]{
+        if constexpr(q4)kernel_restore_block_q4_k_trans4_ns(q.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
+        else if constexpr(q5)kernel_restore_block_q5_k_trans4_ns(q.data(),h.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
+        else kernel_restore_block_q6_k_trans4_ns(q.data(),h.data(),d.data(),reinterpret_cast<char*>(s.data()),out.data(),k,rows,15,240);
+    });
+    require(std::memcmp(a.data(),out.data(),n*sizeof(B))==0);
+}
+int main(){
+    static_assert(sizeof(block_q4_K)==144 && sizeof(block_q5_K)==176 && sizeof(block_q6_K)==210);
+    int cases=0,blocks=0;
+    for(int k:{256,512,2048})for(int r:{1,32,65})for(int e:{1,3}){
+        fixture<block_q4_K>(k,r,e);fixture<block_q5_K>(k,r,e);fixture<block_q6_K>(k,r,e);
+        cases+=3;blocks+=3*(k/256)*r*e;
+    }
+    std::printf("PASS %d cases / %d blocks: independent layout and byte-exact restore\n",cases,blocks);
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    cpp=pathlib.Path(tmp)/"repack.cpp"
+    exe=pathlib.Path(tmp)/"repack"
+    cpp.write_text(preamble+blocks+"\n"+kernels+"\n"+harness)
+    subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-O2", "-Wall", "-Wextra", "-Wno-unknown-pragmas", str(cpp),"-o",str(exe)],check=True)
+    subprocess.run([str(exe)],check=True)

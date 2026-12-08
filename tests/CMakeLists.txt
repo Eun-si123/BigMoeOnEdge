@@ -324,6 +324,9 @@ add_test(NAME decide_policy COMMAND bmoe_decide_test)
 find_program(PYTHON3 NAMES python3 python)
 if(PYTHON3 AND NOT ANDROID AND EXISTS "${CMAKE_SOURCE_DIR}/third_party/llama.cpp/ggml/src/ggml-opencl/kernels/gated_delta_net.cl")
     add_test(NAME gdn_reduction_order COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/gdn_reduction_test.py)
+    if(UNIX AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME moe_repack_host_layout COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}" ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/moe_repack_host_test.py)
+    endif()
 endif()
 
 # The overlap gates (G4, G5b, S2) need the fork's expert-ready hook, which a module build only finds

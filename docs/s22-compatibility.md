@@ -883,3 +883,43 @@ compilers. Q4_K/Q5_K/Q6_K MUL_MAT_ID therefore falls back to CPU on A730.
 Do not simply remove this gate. Next candidate is a portable repacker plus
 byte-exact upload/readback and same-input expert matmul tests, followed by
 separate evaluation of bounded resident experts versus flash streaming.
+
+### Physical SM-S908N CPU and NNAPI results; portable K-quant repack candidate
+
+User report from bd86573: SM-S908N Android 16 QTI/SM8450; OS exposes
+DotProd, FP16 and I8MM, no SVE/SVE2. CPU backend armv8.6_1 score 23
+selected. Allowed CPU mask is 0-5,7 in both probes (CPU 6 absent at
+measurement, not proof it is permanently disabled). All 20 CPU MoE
+thread/shape comparisons passed with NMSE 0. At 64 tokens, four threads
+were fastest for Q4_K (7.757 ms) and Q6_K (16.722 ms). At one token,
+Q4_K favors four threads (0.277 ms), Q6_K favors two (0.554 ms).
+Six/eight threads degraded severely, with variable four-thread Q6_K
+decode timing too. Keep the measured production plan of 2 decode /
+4 prefill threads; do not force all cores or infer a permanent CPU mask.
+A future affinity/thermal study should compare repeated, interleaved
+measurements across allowed fast cores vs default scheduling.
+
+NNAPI enumerates only nnapi-reference (CPU), no accelerator. Exit 77 is
+skip, not a failed arithmetic result. All seven inspected FastRPC
+symbols are visible, but no DSP session or DSP operation was attempted.
+Android deprecated NNAPI in 15; the QNN/ExecuTorch SoC table explicitly
+lists SM8450/v69, minimum QNN SDK 2.14. The separate QNN HTP path needs
+compatible runtime/stub/skel and a real device execution test. Do not
+treat library presence as permission or capability to run custom DSP
+code. References:
+- https://developer.android.com/ndk/guides/neuralnetworks/
+- https://android.googleid.googlesource.com/platform/external/executorch/%2B/8e9da438c434c9c9b4deb9e632da62af7782ea7d/.wiki/backends/qnn/soc-compatibility.md
+- https://docs.qualcomm.com/bundle/publicresource/topics/80-63442-10/htp_backend.html
+
+On a separate experimental branch, remove private vector pointer
+reinterpretation from the six Q4_K/Q5_K/Q6_K trans4_ns convert/restore
+kernels. Explicit scalar byte packing preserves the existing little-endian
+layout. High bits and scales retain their previous mapping. Host test
+extracts the actual six kernel bodies and their block definitions,
+simulates global IDs, checks an independent byte oracle and exact
+roundtrip for 54 shapes / 12936 random blocks, including tail work-items
+and multiple experts. Offline OpenCL C syntax check passed.
+The existing A6x/A7x exclusion is intentionally unchanged. This does
+not establish correctness of the Adreno compiler, expert GEMV/GEMM or
+streaming integration. No APK or production activation from this branch
+until an isolated GPU test exercises repack/readback and expert matmul.
