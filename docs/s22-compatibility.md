@@ -982,3 +982,44 @@ with three deliberate corruptions rejected. 2097152 scale/min field
 comparisons pass. Generic Clang accepts cvt and Q4/Q5 GEMV; the GEMM sources
 use Qualcomm-specific float32 and cannot be fully syntax-checked by this
 generic compiler. Native ARM64 build does not compile device OpenCL C.
+
+### Physical scale-correctness result and partial expert refill
+
+62e9c6b, SM-S908N, Android 16, Adreno 730 driver 0c393b63cf:
+18/18 direct expert matmul cases, all 36 weight/routing rounds, every
+physical SoA component and inverse readback exact. Independent sampled
+FP32 oracle NMSE <=1.43e-14 decode and <=3.59e-7 prefill. Q4/Q5 are
+now correct under the combined scale/min and strict compilation changes;
+these changes were not individually isolated. Q6 high-bit scalar repack
+cut the two 64-token up-projection upload samples from 60.739/58.545
+ms to 12.686/13.944 ms (4.48x by mean). Not a controlled thermal test.
+64-token resident CPU/GPU mean times (ms):
+Q4 up 7.77/8.90, down 9.00/9.28; Q5 up 12.46/9.45, down 13.37/8.59;
+Q6 up 17.05/8.16, down 17.32/9.87. GPU decode is slower on these
+measurements. Do not force Q4 or single-token expert offload. Resident
+matmul timings exclude weight upload and model graph overhead.
+
+Production OpenCL prefill still deliberately calls init_host_experts:
+DeviceExpertArena's per-expert buffer views assume separately addressable
+contiguous expert slots. OpenCL trans4 stores multiple disjoint SoA planes
+and pads allocations. Simply relaxing the A7X support gate or removing
+the arena layout refusal is incorrect. The new experimental refill seam
+uses the original whole-tensor SoA metadata and the same conversion
+kernels; nonzero dimension-2 global offset selects a destination expert,
+while source index subtracts that offset. Full writes use zero offset.
+A single input expert is uploaded and repacked directly into its disjoint
+plane ranges; no reallocation of the whole quantized tensor or metadata.
+Only the named synthetic diagnostic tensor is accepted, with valid index,
+exact per-expert bytes, and no auxiliary Q5 expanded scale/min buffers.
+Caller serializes queue execution; actual production scheduler, streaming
+lifetime and memory-budget integration are not implemented here.
+
+Host test executes the actual conversion/restore bodies for 54 shapes,
+checks 81 single-expert replacements including first/middle/last positions,
+and compares every physical component, including untouched neighbors.
+The Android diagnostic adds partial refill for all six 64-token cases
+(first/middle/last experts, invalid index/size/null rejection, full raw
+layout and inverse readback, same graph CPU and independent FP32 comparison).
+Measure partial upload wall time separately from the full upload.
+Do not enable full-model expert offload before physical partial-refill
+verification and model-level correctness and performance checks.

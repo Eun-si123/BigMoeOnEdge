@@ -35,8 +35,9 @@ using uchar=uint8_t; using uint=uint32_t; using half=uint16_t;
 #define kernel
 #define QK_K 256
 #define K_SCALE_SIZE 12
-static uint ids[3];
+static uint ids[3], offsets[3];
 static uint get_global_id(uint n){return ids[n];}
+static uint get_global_offset(uint n){return offsets[n];}
 """
 blocks = "\n".join(re.search(r"struct block_q" + k + r"_K\s*\{[^}]+\};", src).group() for k in ("4", "5", "6"))
 kernels = "\n".join([body("trans4_pack_word", "static inline uint "), body("trans4_restore_word", "static inline void ")] +
@@ -142,6 +143,32 @@ template<class B> void fixture(int k,int rows,int experts){
         else kernel_restore_block_q6_k_trans4_ns(q.data(),h.data(),d.data(),reinterpret_cast<char*>(s.data()),out.data(),k,rows,15,240);
     });
     require(std::memcmp(a.data(),out.data(),n*sizeof(B))==0);
+    // Same conversion kernels, but the input contains only one expert.
+    // Nonzero global offset picks a destination without changing source
+    // indices. Recheck every plane and all untouched neighbors.
+    if(experts>1){
+        const size_t per=size_t(kb)*rows;
+        for(int e:{0,experts/2,experts-1}){
+            std::vector<B> replacement(a.begin()+((e+1)%experts)*per,a.begin()+((e+1)%experts+1)*per);
+            offsets[2]=ids[2]=uint(e);
+            for(ids[1]=0;ids[1]<uint(kb);++ids[1])
+                for(ids[0]=0;ids[0]<uint(rows+3);++ids[0]){
+                    if constexpr(q4)kernel_convert_block_q4_k_trans4_ns(replacement.data(),q.data(),d.data(),dm.data(),s.data(),k,rows,15,240);
+                    else if constexpr(q5)kernel_convert_block_q5_k_trans4_ns(replacement.data(),q.data(),h.data(),d.data(),dm.data(),s.data(),k,rows,15,240);
+                    else kernel_convert_block_q6_k_trans4_ns(replacement.data(),q.data(),h.data(),d.data(),reinterpret_cast<char*>(s.data()),k,rows,15,240);
+                }
+            offsets[2]=0;
+            std::copy(replacement.begin(),replacement.end(),a.begin()+e*per);
+            std::memcpy(encoded.data(),a.data(),encoded.size());
+            require(raw_layout(&tensor,read_component,encoded));
+        }
+        visit([&]{
+            if constexpr(q4)kernel_restore_block_q4_k_trans4_ns(q.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
+            else if constexpr(q5)kernel_restore_block_q5_k_trans4_ns(q.data(),h.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
+            else kernel_restore_block_q6_k_trans4_ns(q.data(),h.data(),d.data(),reinterpret_cast<char*>(s.data()),out.data(),k,rows,15,240);
+        });
+        require(std::memcmp(a.data(),out.data(),n*sizeof(B))==0);
+    }
 }
 int main(){
     static_assert(sizeof(block_q4_K)==144 && sizeof(block_q5_K)==176 && sizeof(block_q6_K)==210);
@@ -161,4 +188,4 @@ with tempfile.TemporaryDirectory() as tmp:
     result=subprocess.run([str(exe)],check=True,capture_output=True,text=True)
     print(result.stdout.splitlines()[-1])
     assert result.stdout.count("Raw SoA low-quants mismatch")==3
-    print("PASS raw device layout oracle (54 fixtures, 3 injected errors)")
+    print("PASS raw device layout oracle (54 fixtures, 3 injected errors, 81 single-expert replacements)")

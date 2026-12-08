@@ -15,6 +15,7 @@ namespace moe_probe {
 using Clock = std::chrono::steady_clock;
 using Upload = bool (*)(ggml_tensor *,void *,const void *,size_t);
 using RawRead = bool (*)(const ggml_tensor *,int,void *,size_t);
+using Refill = bool (*)(ggml_tensor *,int,const void *,size_t);
 inline double ms(Clock::time_point t) {
     return std::chrono::duration<double,std::milli>(Clock::now()-t).count();
 }
@@ -170,7 +171,7 @@ inline bool raw_layout(const ggml_tensor * w,RawRead read,const std::vector<unsi
     }
     return ok;
 }
-inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read,
+inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read,Refill refill,
                      ggml_type type,int k,int m,int tokens,int channels) {
     constexpr int experts=16,top=8;
     std::printf("START expert %s K=%d M=%d tokens=%d channels=%d experts=%d top=%d\n",
@@ -244,6 +245,39 @@ inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead
             return false;
         }
     }
+    if(gpu && tokens==64) {
+        if(!refill)return false;
+        const size_t per=candidate.w->nb[2];
+        if(refill(candidate.w,-1,bytes.data(),per) ||
+           refill(candidate.w,experts,bytes.data(),per) ||
+           refill(candidate.w,0,bytes.data(),per-1) ||
+           refill(candidate.w,0,nullptr,per)){
+            std::puts("FAIL invalid partial refill accepted");return false;
+        }
+        double timings[3]={};
+        int n=0;
+        for(int e:{0,experts/2,experts-1}){
+            // Replace the target expert using another expert's quantized
+            // bytes; all other experts must remain unchanged.
+            std::vector<unsigned char> replacement(bytes.begin()+((e+1)%experts)*per,
+                                                   bytes.begin()+((e+1)%experts+1)*per);
+            auto t=Clock::now();
+            if(!refill(candidate.w,e,replacement.data(),per))return false;
+            timings[n++]=ms(t);
+            if(candidate.w->extra!=candidate.alias.extra)return false;
+            std::copy(replacement.begin(),replacement.end(),bytes.begin()+e*per);
+        }
+        if(!raw_layout(&candidate.alias,read,bytes))return false;
+        ggml_backend_tensor_get(&candidate.alias,readback.data(),0,readback.size());
+        if(readback!=bytes || !ref.write(bytes))return false;
+        double cpu_ms=0,gpu_ms=0;
+        if(!ref.execute(input,route,a,cpu_ms)||!candidate.execute(input,route,b,gpu_ms))return false;
+        const double cross=distance(a,b),err=oracle(type,bytes,input,route,b,k,m,experts,top,tokens,channels);
+        std::sort(timings,timings+3);
+        std::printf("PARTIAL refill 3/%d experts bytes_per_expert=%zu median_ms=%.3f min_ms=%.3f max_ms=%.3f cross_NMSE=%g oracle_NMSE=%g\n",
+                    experts,per,timings[1],timings[0],timings[2],cross,err);
+        if(!std::isfinite(cross)||!std::isfinite(err)||cross>.005||err>.005)return false;
+    }
     return true;
 }
 // Probe the actual support predicate before any allocation or kernel execution.
@@ -258,7 +292,7 @@ inline bool supports_named(ggml_backend_dev_t dev,const char * name) {
     bool supported=ggml_backend_dev_supports_op(dev,y);
     ggml_free(c);return supported;
 }
-inline int suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read=nullptr) {
+inline int suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read=nullptr,Refill refill=nullptr) {
     auto reg=ggml_backend_dev_backend_reg(ggml_backend_get_device(cpu));
     auto threads=reinterpret_cast<ggml_backend_set_n_threads_t>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_set_n_threads"));
     if(!threads)return 1;
@@ -267,7 +301,7 @@ inline int suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead rea
         threads(cpu,tokens==1?2:4);
         for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K}){
             for(int down:{0,1}){
-                bool ok=run_case(cpu,gpu,upload,read,type,down?512:2048,down?2048:512,tokens,down?8:1);
+                bool ok=run_case(cpu,gpu,upload,read,refill,type,down?512:2048,down?2048:512,tokens,down?8:1);
                 if(ok)++pass;else ++fail;
             }
         }
