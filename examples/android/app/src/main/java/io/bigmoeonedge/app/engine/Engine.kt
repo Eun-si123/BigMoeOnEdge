@@ -283,6 +283,7 @@ data class PlanResult(
     val none: Boolean = false,
     /** The last plan held, read without measuring. */
     val cached: Boolean = false,
+    val measuredWithLoadedModel: Boolean = false,
 ) {
     companion object {
         private fun strings(a: JSONArray?): List<String> = a?.let { (0 until it.length()).map { i -> it.getString(i) } }.orEmpty()
@@ -329,6 +330,7 @@ data class PlanResult(
             devicesNoneText = o.optString("devices_none_text"),
             none = o.optBoolean("none", false),
             cached = o.optBoolean("cached", false),
+            measuredWithLoadedModel = o.optBoolean("measured_with_loaded_model", false),
         )
 
         private fun base(o: JSONObject): PlanResult = PlanResult(

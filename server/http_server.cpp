@@ -1884,15 +1884,20 @@ void register_routes(httplib::Server & svr, App & app) {
             return send_error(res, 409, "busy: a plan measures the machine, and a running generation would skew it");
         // A load holds the engine's thread the probes run on.
         if (app.host.loading()) return send_error(res, 409, "busy: a model is loading; plan once it is ready");
+        // Same lock order as load_current: keep a concurrent load from changing the
+        // memory budget underneath the measurement and its stored warning.
+        std::unique_lock<std::mutex> loading(app.load_m, std::try_to_lock);
+        if (!loading) return send_error(res, 409, "busy: a model load is in progress");
         std::unique_lock<std::mutex> measuring(app.measure_m, std::try_to_lock);
         if (!measuring) return send_error(res, 409, "busy: a plan is already being measured");
+        const bool resident_before = app.host.loaded_or_loading();
         PlanOutcome p = app.measure_plan();
-        measuring.unlock();
         if (!p.ok) return send_json(res, json{{"available", true}, {"error", p.error}});
+        if (resident_before || app.host.loaded_or_loading()) {
+            p.body["warning"] = "Measured with a model loaded: its memory reads as taken. Unload the model and measure again before applying.";
+            p.body["measured_with_loaded_model"] = true;
+        }
         json body = p.body;
-        if (app.host.loaded_or_loading())
-            body["warning"] = "measured with a model loaded: its memory reads as taken, so this plan is sized for a "
-                              "smaller machine than this one. Auto mode plans with the model unloaded.";
         {
             std::lock_guard<std::mutex> lk(app.plan_m);
             app.last_plan = std::move(p);
@@ -1910,6 +1915,8 @@ void register_routes(httplib::Server & svr, App & app) {
         }
         if (!p.ok || p.body.value("model", "") != app.store.config().model_path)
             return send_error(res, 409, "compute a plan for the current model first (GET /api/plan)");
+        if (p.body.value("measured_with_loaded_model", false))
+            return send_error(res, 409, "unload the model and measure again before applying this plan");
         app.store.apply_plan(p.values, p.decisions, p.body.value("model", ""));
         send_json(res, app.config_object());
         app.publish_config();

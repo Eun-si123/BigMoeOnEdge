@@ -249,7 +249,7 @@
       </div>
 
       <div class="apply">
-        <button type="button" class="primary" onclick={apply} disabled={applying || measuring}>{t('plan.apply')}</button>
+        <button type="button" class="primary" onclick={apply} disabled={applying || measuring || avail.measured_with_loaded_model}>{t('plan.apply')}</button>
         <button type="button" onclick={measure} disabled={measuring}>
           {measuring ? t('plan.measuring') : t('plan.measureAgain')}
         </button>

@@ -227,6 +227,7 @@ export interface PlanAvailable {
   not_applicable?: string[];
   /** Set when the plan was measured with a model loaded, which makes it pessimistic. */
   warning?: string;
+  measured_with_loaded_model?: boolean;
   /** The plan applied at the last load, served without measuring again. */
   /** `GET /api/plan?cached=1` held no plan: nothing was measured yet. */
   none?: boolean;

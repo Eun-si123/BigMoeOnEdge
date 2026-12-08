@@ -62,6 +62,15 @@ class PlanAndContextTest {
     }
 
     @Test
+    fun cachedPlanPreservesResidentModelWarning() {
+        val p = PlanResult.of(JSONObject("""{"available":true,"cached":true,"warning":"Unload and measure again","measured_with_loaded_model":true}"""))
+        assertTrue(p.cached)
+        assertTrue(p.measuredWithLoadedModel)
+        assertEquals("Unload and measure again", p.warning)
+        assertFalse(PlanResult.of(JSONObject("""{"available":true,"from_last_load":true}""")).measuredWithLoadedModel)
+    }
+
+    @Test
     fun thePlanSaysWhichModelItIsForByItsFileName() {
         val params = ParamSpec.parse(
             JSONArray("""[{"key":"m","label":"Model","type":"path","group":"model","group_read_only":true,"level":"basic"}]"""),

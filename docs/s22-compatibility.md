@@ -827,3 +827,59 @@ uploads and readback, and require unchanged outputs on each repeat. These are
 isolated graph wall times, not whole-model GDN timings. Actual Adreno throughput
 and accuracy of this performance candidate still require measurement; the
 previous correctness build remains available as rollback.
+
+### SM-S908N hardware capability follow-up
+
+Physical report on 9717224, 1910 prompt / 274 generated tokens: PP 16.5967
+tok/s, TG 2.92888 tok/s, 1906 prompt tokens on the mixed OpenCL path, 2901
+device nodes, 390 serial uploads (1508.046875 MiB, 3.3638 s), 2844 MiB expert
+cache, decode hit rate 79.0032%. Prior long run at a 1500 MiB cache: PP
+14.6919/TG 2.39486, four times the device nodes and dense writes. This is
+an observational baseline, not a controlled isolation of the individual
+settings. Plan shows width 2048, decode threads 2, prefill threads 4,
+read lanes 4, direct/overlap I/O enabled.
+
+The earlier manual plan had been measured with the model resident, so its
+cache-off recommendation was not the running configuration. Its warning
+was attached only to the response, not the saved plan. Persist the warning
+and a flag, reject applying those undersized plans until measured unloaded,
+and disable Apply in Android. Take the same load/measure lock order as
+auto-load. No model or user's manual settings are changed.
+
+The vendored ggml Hexagon backend caps detected architectures below v73 to
+v73, builds v73/v75/v79/v81/v85 skels and unconditionally passes -mhmx.
+It requires the Hexagon SDK/toolchain, absent on this host. The v69
+OnePlus 10 Pro QNN/ExecuTorch results are useful evidence that this SoC
+generation can execute NPU graphs, not that this fork supports v69 GGUF.
+Sources:
+- https://github.com/avisre/snapdragon-npu-llm
+- https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/README.md
+- https://developer.android.com/ndk/guides/neuralnetworks
+
+Add isolated, opt-in Android diagnostics, with model unloaded:
+- CPU: actual OS feature bits and allowed CPU mask, safe ggml variant
+  scoring, 20 MoE quantized matmul timing conditions (Q4_K/Q6_K; 1/64
+  tokens; 1/2/4/6/8 threads), 3 warmed repetitions and numerical
+  comparison with one thread. Synthetic resident weights, no disk I/O;
+  not whole-model speed. ARM tiled matmul currently gated to x86 in this
+  vendored fork; a future port must be tested on the actual ARM path.
+- NPU: check FastRPC library/symbol visibility without issuing RPCs.
+  Enumerate Android NNAPI devices and run INT8 fully connected graphs
+  only on explicitly selected accelerator devices (1/32 rows), with
+  a CPU integer oracle, warm latency and no NNAPI CPU device fallback.
+  NNAPI is deprecated; the probe does not establish which internal
+  execution unit a vendor driver uses, nor enable QNN/HTP/GGUF offload.
+  If FastRPC/dspqueue is missing, do not override firmware restrictions.
+
+Both tests run separately from the inference server, with bounded output
+and a timeout; no root, GPU/NPU clock changes or firmware changes. Keep
+the verified 9717224 inference kernels unchanged until actual device
+results justify targeted optimization.
+
+OpenCL expert offload is a second concrete blocker: use_adreno_moe_kernels()
+explicitly rejects A6x/A7x/unknown because private ushort8-to-uchar pointer
+aliasing in the trans4_ns repack kernels caused corrupted weights on some
+compilers. Q4_K/Q5_K/Q6_K MUL_MAT_ID therefore falls back to CPU on A730.
+Do not simply remove this gate. Next candidate is a portable repacker plus
+byte-exact upload/readback and same-input expert matmul tests, followed by
+separate evaluation of bounded resident experts versus flash streaming.

@@ -30,6 +30,9 @@ for n in "$BIN"/libggml-cpu-android_armv*.so; do cp "$n" "$JNI/"; done
 cp "$BIN/bmoe-cli" "$JNI/libbmoe-cli.so"
 cp "$BIN/bmoe-server" "$JNI/libbmoe-server.so"
 cp "$BIN/bmoe_opencl_stream_upload_test" "$JNI/libbmoe-opencl-stream-test.so"
+if [[ -f "$BIN/bmoe_snapdragon_probe" ]]; then
+    cp "$BIN/bmoe_snapdragon_probe" "$JNI/libbmoe-snapdragon-probe.so"
+fi
 cp "$STL" "$JNI/"
 for lib in "$JNI"/*.so; do
     "$TOOLS/llvm-readelf" -h "$lib" | grep -q 'Machine:.*AArch64'

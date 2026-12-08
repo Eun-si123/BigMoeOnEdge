@@ -148,7 +148,7 @@ fun PlanScreen(modifier: Modifier = Modifier, onOpenSetting: (key: String) -> Un
                 }
                 else -> PlanBody(
                     p,
-                    canApply = !busy,
+                    canApply = !busy && !p.measuredWithLoadedModel,
                     onApply = {
                         val before = engine.config?.values.orEmpty()
                         applied = null
@@ -221,6 +221,30 @@ fun PlanScreen(modifier: Modifier = Modifier, onOpenSetting: (key: String) -> Un
                     },
                 ) { Text(if (testingOpenCl) "Testing OpenCL..." else "Run and copy OpenCL test") }
                 Hint("Run with no model loaded. Tests weight reuploads and GPU arithmetic in a separate process.")
+            }
+            if (OpenClDiagnostic.hardwareAvailable(context)) {
+                for (npu in listOf(false, true)) {
+                    OutlinedButton(
+                        shape = Corner,
+                        enabled = !testingOpenCl && !askingVulkan && !loading && !busy && engine.info?.model == null,
+                        onClick = {
+                            testingOpenCl = true
+                            scope.launch {
+                                try {
+                                    clipboard.setText(AnnotatedString(OpenClDiagnostic.hardware(context, npu)))
+                                    snackbar.showSnackbar("Copied hardware diagnostic report")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    snackbar.showSnackbar(e.message ?: "Hardware test could not start")
+                                } finally {
+                                    testingOpenCl = false
+                                }
+                            }
+                        },
+                    ) { Text(if (testingOpenCl) "Testing hardware..." else if (npu) "Run and copy NPU test" else "Run and copy CPU MoE test") }
+                }
+                Hint("Unload the model first. CPU tests measure quantized expert matmuls at different thread counts. NPU tests ask Android for accelerator-only INT8 computation; they do not enable NPU inference.")
             }
             Spacer(Modifier.height(24.dp))
         }
