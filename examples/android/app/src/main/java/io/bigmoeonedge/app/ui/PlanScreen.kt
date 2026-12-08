@@ -263,6 +263,25 @@ fun PlanScreen(modifier: Modifier = Modifier, onOpenSetting: (key: String) -> Un
                         }
                     },
                 ) { Text(if (testingOpenCl) "Testing hardware..." else "Run and copy GPU MoE test") }
+                OutlinedButton(
+                    shape = Corner,
+                    enabled = !testingOpenCl && !askingVulkan && !loading && !busy && engine.info?.model == null,
+                    onClick = {
+                        testingOpenCl = true
+                        scope.launch {
+                            try {
+                                clipboard.setText(AnnotatedString(OpenClDiagnostic.gpuMoeBatch(context)))
+                                snackbar.showSnackbar("Copied indexed expert upload report")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                snackbar.showSnackbar(e.message ?: "GPU batch test could not start")
+                            } finally {
+                                testingOpenCl = false
+                            }
+                        }
+                    },
+                ) { Text(if (testingOpenCl) "Testing hardware..." else "Run and copy GPU MoE batch test") }
                 Hint("Experimental expert arithmetic test in an isolated process. Model expert offload remains disabled.")
                 Hint("Unload the model first. CPU tests measure quantized expert matmuls at different thread counts. NPU tests ask Android for accelerator-only INT8 computation; they do not enable NPU inference.")
             }

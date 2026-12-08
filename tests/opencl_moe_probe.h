@@ -16,6 +16,7 @@ using Clock = std::chrono::steady_clock;
 using Upload = bool (*)(ggml_tensor *,void *,const void *,size_t);
 using RawRead = bool (*)(const ggml_tensor *,int,void *,size_t);
 using Refill = bool (*)(ggml_tensor *,int,const void *,size_t);
+using Batch = bool (*)(ggml_tensor *,const uint32_t *,size_t,const void *,size_t);
 inline double ms(Clock::time_point t) {
     return std::chrono::duration<double,std::milli>(Clock::now()-t).count();
 }
@@ -279,6 +280,110 @@ inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead
         if(!std::isfinite(cross)||!std::isfinite(err)||cross>.005||err>.005)return false;
     }
     return true;
+}
+// Distinct, noncontiguous expert IDs, compact upload, and resident arithmetic.
+// Larger synthetic expert counts exercise mapping and router strides; not
+// a full model or a measurement of flash streaming.
+inline bool batch_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read,
+                       Refill refill,Batch batch,ggml_type type,int k,int m,int experts,int channels) {
+    constexpr int tokens=256,top=8;
+    const size_t per=ggml_row_size(type,k)*m;
+    std::printf("START BATCH %s K=%d M=%d experts=%d tokens=%d channels=%d\n",
+                ggml_type_name(type),k,m,experts,tokens,channels);
+    std::vector<unsigned char> bytes(per*experts),readback;
+    std::vector<float> row(size_t(k)*m),input(size_t(k)*channels*tokens),a,b;
+    std::vector<int32_t> route(size_t(experts)*tokens,-1);
+    for(int e=0;e<experts;++e){
+        for(size_t i=0;i<row.size();++i)
+            row[i]=(int(hash(uint32_t(i)+uint32_t(e)*0x9e3779b9u+0x123456u)%4096)-2048)/2048.f;
+        ggml_quantize_chunk(type,row.data(),bytes.data()+size_t(e)*per,0,m,k,nullptr);
+    }
+    for(size_t i=0;i<input.size();++i)input[i]=(int(hash(uint32_t(i)+777)%4096)-2048)/2048.f;
+    for(int t=0;t<tokens;++t)for(int j=0;j<top;++j)route[t*experts+j]=(t*3+j*5)%experts;
+    Graph ref(cpu,nullptr),candidate(gpu,upload);
+    if(!ref.init(type,k,m,experts,top,tokens,channels,bytes))return false;
+    if(gpu&&!candidate.init(type,k,m,experts,top,tokens,channels,bytes))return false;
+    if(gpu){
+        if(!refill||!batch||!read)return false;
+        uint32_t invalid[]={0,uint32_t(experts)},duplicate[]={0,0};
+        if(batch(candidate.w,invalid,2,bytes.data(),2*per) ||
+           batch(candidate.w,duplicate,2,bytes.data(),2*per) ||
+           batch(candidate.w,duplicate,0,bytes.data(),0) ||
+           batch(candidate.w,nullptr,1,bytes.data(),per) ||
+           batch(candidate.w,duplicate,1,bytes.data(),per-1)){
+            std::puts("FAIL invalid indexed batch accepted");return false;
+        }
+        // Both measured routes write identical data into identical destinations.
+        // Alternate the order to reduce warm-up bias; report total API time.
+        for(int count: experts==16?std::vector<int>{1,4,8,16}:std::vector<int>{8,32,128,256}){
+            std::vector<uint32_t> ids(count);
+            std::vector<unsigned char> compact(size_t(count)*per);
+            for(int i=0;i<count;++i){
+                ids[i]=uint32_t((i*5+experts-1)%experts);
+                std::memcpy(compact.data()+size_t(i)*per,bytes.data()+size_t((ids[i]+1)%experts)*per,per);
+            }
+            double one_ms[2]={},batch_ms[2]={};
+            for(int trial=0;trial<2;++trial){
+                for(int order=0;order<2;++order){
+                    const bool indexed=(trial+order)%2==0;
+                    // Reset changed destinations outside the timed interval,
+                    // to make both paths write actual changes.
+                    std::vector<unsigned char> reset(compact.size());
+                    for(int i=0;i<count;++i)
+                        std::memcpy(reset.data()+size_t(i)*per,bytes.data()+size_t(ids[i])*per,per);
+                    if(!batch(candidate.w,ids.data(),ids.size(),reset.data(),reset.size()))return false;
+                    auto t=Clock::now();
+                    if(indexed){
+                        if(!batch(candidate.w,ids.data(),ids.size(),compact.data(),compact.size()))return false;
+                        batch_ms[trial]=ms(t);
+                    }else{
+                        for(int i=0;i<count;++i)
+                            if(!refill(candidate.w,int(ids[i]),compact.data()+size_t(i)*per,per))return false;
+                        one_ms[trial]=ms(t);
+                    }
+                    auto expected=bytes;
+                    for(int i=0;i<count;++i)std::memcpy(expected.data()+size_t(ids[i])*per,compact.data()+size_t(i)*per,per);
+                    if(!raw_layout(&candidate.alias,read,expected))return false;
+                }
+            }
+            for(int i=0;i<count;++i)std::memcpy(bytes.data()+size_t(ids[i])*per,compact.data()+size_t(i)*per,per);
+            if(candidate.w->extra!=candidate.alias.extra || !raw_layout(&candidate.alias,read,bytes))return false;
+            std::printf("BATCH refill count=%d/%d bytes=%zu single_mean_ms=%.3f batch_mean_ms=%.3f single_trials=%.3f,%.3f batch_trials=%.3f,%.3f\n",
+                        count,experts,compact.size(),(one_ms[0]+one_ms[1])/2,(batch_ms[0]+batch_ms[1])/2,
+                        one_ms[0],one_ms[1],batch_ms[0],batch_ms[1]);
+        }
+        readback.resize(bytes.size());
+        ggml_backend_tensor_get(&candidate.alias,readback.data(),0,readback.size());
+        if(readback!=bytes)return false;
+    }
+    if(!ref.write(bytes))return false;
+    double cpu_ms=0,gpu_ms=0;
+    if(!ref.execute(input,route,a,cpu_ms))return false;
+    const double cpu_err=oracle(type,bytes,input,route,a,k,m,experts,top,tokens,channels);
+    if(!std::isfinite(cpu_err)||cpu_err>.005)return false;
+    if(!gpu){std::printf("BATCH CPU oracle=%g cpu_ms=%.3f\n",cpu_err,cpu_ms);return true;}
+    if(!candidate.execute(input,route,b,gpu_ms))return false;
+    const double cross=distance(a,b),err=oracle(type,bytes,input,route,b,k,m,experts,top,tokens,channels);
+    std::printf("BATCH final readback=exact CPU_NMSE=%g GPU_NMSE=%g cross_NMSE=%g cpu_ms=%.3f gpu_ms=%.3f\n",
+                cpu_err,err,cross,cpu_ms,gpu_ms);
+    return std::isfinite(cross)&&std::isfinite(err)&&cross<=.005&&err<=.005;
+}
+inline int batch_suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read,Refill refill,Batch batch) {
+    auto reg=ggml_backend_dev_backend_reg(ggml_backend_get_device(cpu));
+    auto threads=reinterpret_cast<ggml_backend_set_n_threads_t>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_set_n_threads"));
+    if(!threads)return 1;
+    threads(cpu,4);
+    int pass=0,fail=0;
+    auto run=[&](ggml_type type,int k,int m,int experts,int channels){
+        if(batch_case(cpu,gpu,upload,read,refill,batch,type,k,m,experts,channels))++pass;else ++fail;
+    };
+    for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K}){
+        run(type,2048,512,16,1);run(type,512,2048,16,8);
+    }
+    // Model-like expert count; smaller per-expert matrix bounds RAM and duration.
+    run(GGML_TYPE_Q4_K,512,512,256,1);
+    std::printf("Indexed expert batch %s cases: passed=%d failed=%d\n",gpu?"OpenCL":"CPU oracle control",pass,fail);
+    return fail?1:0;
 }
 // Probe the actual support predicate before any allocation or kernel execution.
 inline bool supports_named(ggml_backend_dev_t dev,const char * name) {

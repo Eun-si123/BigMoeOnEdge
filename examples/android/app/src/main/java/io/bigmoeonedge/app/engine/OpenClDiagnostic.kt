@@ -28,6 +28,10 @@ object OpenClDiagnostic {
         listOf("--gpu-moe", context.applicationInfo.nativeLibraryDir),
         "Experimental OpenCL expert matmul diagnostic", 180)
 
+    suspend fun gpuMoeBatch(context: Context): String = runChild(context, hardwareExecutable,
+        listOf("--gpu-moe-batch", context.applicationInfo.nativeLibraryDir),
+        "Experimental OpenCL indexed expert upload diagnostic", 180)
+
     private suspend fun runChild(context: Context, binary: String, args: List<String>, label: String, seconds: Long): String = runInterruptible(Dispatchers.IO) {
         val dir = context.applicationInfo.nativeLibraryDir
         val child = ProcessBuilder(listOf(File(dir, binary).absolutePath) + args)

@@ -42,6 +42,16 @@ static uint get_global_offset(uint n){return offsets[n];}
 blocks = "\n".join(re.search(r"struct block_q" + k + r"_K\s*\{[^}]+\};", src).group() for k in ("4", "5", "6"))
 kernels = "\n".join([body("trans4_pack_word", "static inline uint "), body("trans4_restore_word", "static inline void ")] +
     [body("kernel_" + op + "_block_q" + k + "_k_trans4_ns", "kernel void ") for k in ("4","5","6") for op in ("convert","restore")])
+for q in ("4","5","6"):
+    name="kernel_convert_block_q"+q+"_k_trans4_ns"
+    original=body(name,"kernel void ")
+    indexed=body(name+"_indexed","kernel void ")
+    expected=original.replace(name+"(",name+"_indexed(",1).replace(
+        "uchar mask_F0\n)","uchar mask_F0,\n    __global const uint * expert_ids\n)",1).replace(
+        "uint i02 = get_global_id(2);","uint src_expert = get_global_id(2);\n    uint i02 = expert_ids[src_expert];",1).replace(
+        "(i02 - get_global_offset(2))","src_expert",1)
+    assert indexed==expected, "indexed and full repackers must not drift"
+    kernels+="\n"+indexed
 # Exercise the exact new device-readback oracle with the simulated kernel's
 # physical component buffers, including a deliberate single-byte corruption.
 probe=(root/"tests/opencl_moe_probe.h").read_text()
@@ -162,6 +172,23 @@ template<class B> void fixture(int k,int rows,int experts){
             std::memcpy(encoded.data(),a.data(),encoded.size());
             require(raw_layout(&tensor,read_component,encoded));
         }
+        // Two sparse, out-of-order destination IDs, then every ID reversed.
+        for(const auto & map:std::vector<std::vector<uint>>{{2,0},{2,1,0}}){
+            std::vector<B> replacement(map.size()*per);
+            for(size_t i=0;i<map.size();++i)
+                std::copy_n(a.begin()+((map[i]+1)%experts)*per,per,replacement.begin()+i*per);
+            for(ids[2]=0;ids[2]<map.size();++ids[2])
+                for(ids[1]=0;ids[1]<uint(kb);++ids[1])
+                    for(ids[0]=0;ids[0]<uint(rows+3);++ids[0]){
+                        if constexpr(q4)kernel_convert_block_q4_k_trans4_ns_indexed(replacement.data(),q.data(),d.data(),dm.data(),s.data(),k,rows,15,240,map.data());
+                        else if constexpr(q5)kernel_convert_block_q5_k_trans4_ns_indexed(replacement.data(),q.data(),h.data(),d.data(),dm.data(),s.data(),k,rows,15,240,map.data());
+                        else kernel_convert_block_q6_k_trans4_ns_indexed(replacement.data(),q.data(),h.data(),d.data(),reinterpret_cast<char*>(s.data()),k,rows,15,240,map.data());
+                    }
+            for(size_t i=0;i<map.size();++i)
+                std::copy_n(replacement.begin()+i*per,per,a.begin()+map[i]*per);
+            std::memcpy(encoded.data(),a.data(),encoded.size());
+            require(raw_layout(&tensor,read_component,encoded));
+        }
         visit([&]{
             if constexpr(q4)kernel_restore_block_q4_k_trans4_ns(q.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
             else if constexpr(q5)kernel_restore_block_q5_k_trans4_ns(q.data(),h.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
@@ -188,4 +215,4 @@ with tempfile.TemporaryDirectory() as tmp:
     result=subprocess.run([str(exe)],check=True,capture_output=True,text=True)
     print(result.stdout.splitlines()[-1])
     assert result.stdout.count("Raw SoA low-quants mismatch")==3
-    print("PASS raw device layout oracle (54 fixtures, 3 injected errors, 81 single-expert replacements)")
+    print("PASS raw device layout oracle (54 fixtures, 3 injected errors, 81 single-expert replacements, 54 indexed batches)")

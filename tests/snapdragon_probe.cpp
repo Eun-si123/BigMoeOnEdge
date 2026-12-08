@@ -198,7 +198,8 @@ int main(int argc,char **argv) {
 #if defined(__ANDROID__)
     if(argc!=3)return 2;
     if(std::strcmp(argv[1],"--npu")==0){report_cpu();return report_nnapi();}
-    bool gpu_moe=std::strcmp(argv[1],"--gpu-moe")==0;
+    bool gpu_batch=std::strcmp(argv[1],"--gpu-moe-batch")==0;
+    bool gpu_moe=gpu_batch||std::strcmp(argv[1],"--gpu-moe")==0;
     if(!gpu_moe && std::strcmp(argv[1],"--cpu")!=0)return 2;
     report_cpu();
     if(!load_cpu(argv[2]))return 1;
@@ -230,12 +231,16 @@ int main(int argc,char **argv) {
         auto read=reinterpret_cast<moe_probe::RawRead>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_probe_read"));
         auto refill=reinterpret_cast<moe_probe::Refill>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_probe_refill"));
         if(!gpu||!upload||!read||!refill){if(gpu)ggml_backend_free(gpu);ggml_backend_free(cpu);return 77;}
-        int rc=moe_probe::suite(cpu,gpu,upload,read,refill);
+        auto batch=reinterpret_cast<moe_probe::Batch>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_probe_batch"));
+        int rc=gpu_batch?(batch?moe_probe::batch_suite(cpu,gpu,upload,read,refill,batch):77):moe_probe::suite(cpu,gpu,upload,read,refill);
         ggml_backend_free(gpu);ggml_backend_free(cpu);return rc;
     }
 #else
     if(argc==2&&std::strcmp(argv[1],"--moe-oracle")==0){
         int rc=moe_probe::suite(cpu,nullptr,nullptr);ggml_backend_free(cpu);return rc;
+    }
+    if(argc==2&&std::strcmp(argv[1],"--moe-batch-oracle")==0){
+        int rc=moe_probe::batch_suite(cpu,nullptr,nullptr,nullptr,nullptr,nullptr);ggml_backend_free(cpu);return rc;
     }
     (void)gpu_moe;
 #endif

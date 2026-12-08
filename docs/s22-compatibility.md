@@ -1023,3 +1023,31 @@ layout and inverse readback, same graph CPU and independent FP32 comparison).
 Measure partial upload wall time separately from the full upload.
 Do not enable full-model expert offload before physical partial-refill
 verification and model-level correctness and performance checks.
+
+### Physical partial refill and indexed batch experiment
+
+17a7c31 on SM-S908N: 18/18 expert arithmetic cases; all six partial
+refill cases passed (18 expert replacements), all SoA planes and inverse
+readback exact. Partial reference NMSE <=3.51e-7. Median single-expert
+upload in ms (up/down): Q4_K 1.766/1.516 (576 KiB), Q5_K 1.250/1.521
+(704 KiB), Q6_K 2.059/2.290 (840 KiB). This is too expensive if repeated
+for every expert in a 256-expert layer. Do not sum these numbers as a
+measured full-model result.
+
+New isolated indexed conversion kernels take compact GGUF bytes and an
+explicit mapping from source ordinal to destination expert ID. One
+upload/dispatch for arbitrary unique IDs. Reuse the existing SoA buffers
+and metadata; reject duplicate/out-of-range IDs and bad byte counts
+before touching GPU memory. Keep the verified full and single kernels
+unchanged. Host extraction asserts the indexed kernel differs from the
+original only in source/destination indexing, and 54 indexed batches
+verify every physical component and untouched experts.
+
+New Plan > Run and copy GPU MoE batch test (unload model): six 16-expert
+projection/type combinations at 256 tokens, plus a 256-expert Q4_K
+fixture with smaller K=M=512 to bound memory. Compare serial vs indexed
+uploads at 1/4/8/16 or 8/32/128/256 experts, with two alternating-order
+trials and exact physical layout after each measured route. Compact
+payload gathering and reset/verification are excluded from timed API
+intervals. Final output checked against CPU and sampled FP32 oracle.
+No actual model offload, planner changes, or production activation.
