@@ -177,6 +177,11 @@ public:
     uint64_t serial_dense_bytes() const { return serial_dense_bytes_; }
     uint64_t serial_dense_writes() const { return serial_dense_writes_; }
     double serial_dense_seconds() const { return serial_dense_ns_ * 1e-9; }
+    uint64_t expert_read_calls() const { return expert_read_calls_; }
+    uint64_t expert_upload_calls() const { return expert_upload_calls_; }
+    double expert_read_seconds() const { return expert_read_ns_ * 1e-9; }
+    double expert_upload_seconds() const { return expert_upload_ns_ * 1e-9; }
+    double expert_setup_seconds() const { return expert_setup_ns_ * 1e-9; }
     double stall_seconds() const { return stall_ns_.load() * 1e-9; }
     size_t slot_bytes() const { return slot_bytes_; }
     int n_slots() const { return n_slots_; }
@@ -279,6 +284,9 @@ private:
     bool serial_dense_ = false;
     bool serial_experts_ = false;
     size_t slot_peak_bytes_ = 0;
+    uint64_t expert_read_calls_=0,expert_upload_calls_=0;
+    uint64_t expert_read_ns_=0,expert_upload_ns_=0,expert_setup_ns_=0;
+    size_t expert_read_cap_=0;
     static constexpr size_t batch_byte_cap_ = 32 * 1024 * 1024;
     std::vector<uint8_t> batch_stage_;
     int serial_ready_k_ = -1;

@@ -3181,6 +3181,11 @@ struct Session::Impl::Turn {
     double arena_stall0 = 0.0;
     uint64_t dense_bytes0 = 0, dense_writes0 = 0;
     double dense_seconds0 = 0.0;
+    uint64_t expert_read_calls0 = 0;
+    uint64_t expert_upload_calls0 = 0;
+    double expert_read_seconds0 = 0;
+    double expert_upload_seconds0 = 0;
+    double expert_setup_seconds0 = 0;
     long long prefill_device_nodes = 0;
     double prefill_seconds = 0.0;
     const float * logits = nullptr;
@@ -3673,6 +3678,11 @@ struct Session::Impl::Turn {
         dense_bytes0 = im.prefill ? im.prefill->serial_dense_bytes() : 0;
         dense_writes0 = im.prefill ? im.prefill->serial_dense_writes() : 0;
         dense_seconds0 = im.prefill ? im.prefill->serial_dense_seconds() : 0.0;
+        expert_read_calls0 = im.prefill ? im.prefill->expert_read_calls() : 0;
+        expert_upload_calls0 = im.prefill ? im.prefill->expert_upload_calls() : 0;
+        expert_read_seconds0 = im.prefill ? im.prefill->expert_read_seconds() : 0;
+        expert_upload_seconds0 = im.prefill ? im.prefill->expert_upload_seconds() : 0;
+        expert_setup_seconds0 = im.prefill ? im.prefill->expert_setup_seconds() : 0;
         const long long device_nodes0 = im.hook->device_nodes();
         const int turn = ++im.checkpoint_turn;
         const detail::ContextCheckpoints::Stops stops{&user_starts, n_prompt, pf_step, (int) llama_n_ubatch(ctx)};
@@ -4305,6 +4315,11 @@ struct Session::Impl::Turn {
             s.prefill_dense_upload_mib = (double) (im.prefill->serial_dense_bytes() - dense_bytes0) / (1024.0 * 1024.0);
             s.prefill_dense_upload_writes = im.prefill->serial_dense_writes() - dense_writes0;
             s.prefill_dense_upload_seconds = im.prefill->serial_dense_seconds() - dense_seconds0;
+            s.prefill_expert_read_calls = im.prefill->expert_read_calls() - expert_read_calls0;
+            s.prefill_expert_upload_calls = im.prefill->expert_upload_calls() - expert_upload_calls0;
+            s.prefill_expert_read_seconds = im.prefill->expert_read_seconds() - expert_read_seconds0;
+            s.prefill_expert_upload_seconds = im.prefill->expert_upload_seconds() - expert_upload_seconds0;
+            s.prefill_expert_setup_seconds = im.prefill->expert_setup_seconds() - expert_setup_seconds0;
         }
         s.prefill_cpu_seconds = prefill_tally.cpu_seconds;
         s.prefill_read_mib = prefill_tally.read_mib;

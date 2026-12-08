@@ -44,5 +44,26 @@ int main(){
     writes=reads=0;
     check(expert_batches(n,per,std::vector<uint8_t>(n,0),per*7,32,scratch,read,upload));
     check(writes==0&&reads==0);
-    std::puts("PASS bounded sparse/full gathering, ordered payloads, read/upload failure, malformed input");
+    // Sparse IDs, one cache hit splitting contiguous file runs, and a
+    // cap splitting a longer run. Check every payload byte, not just counts.
+    {
+        const uint32_t ids[]={0,1,2,3,4,8,9,10,11};
+        std::vector<uint8_t> buf(sizeof(ids)/sizeof(ids[0])*per),hit(per,2);
+        std::vector<uint32_t> starts;
+        std::vector<size_t> sizes;
+        auto lookup=[&](uint32_t e)->const void * {return e==2?hit.data():nullptr;};
+        auto read_run=[&](uint32_t e,void *dst,size_t bytes){
+            starts.push_back(e);sizes.push_back(bytes);
+            for(size_t i=0;i<bytes/per;++i)std::memset((uint8_t*)dst+i*per,int(e+i),per);
+            return true;
+        };
+        check(bmoe::detail::gather_expert_runs(ids,9,per,3*per,buf.data(),lookup,read_run));
+        check(starts==std::vector<uint32_t>({0,3,8,11}));
+        check(sizes==std::vector<size_t>({2*per,2*per,3*per,per}));
+        for(size_t i=0;i<9;++i)for(size_t j=0;j<per;++j)check(buf[i*per+j]==ids[i]);
+        check(!bmoe::detail::gather_expert_runs(ids,9,per,per-1,buf.data(),lookup,read_run));
+        auto fail_run=[&](uint32_t e,void *dst,size_t bytes){return e!=3&&read_run(e,dst,bytes);};
+        check(!bmoe::detail::gather_expert_runs(ids,9,per,3*per,buf.data(),lookup,fail_run));
+    }
+    std::puts("PASS bounded sparse/full gathering, contiguous cache-aware read runs, ordered payloads, read/upload failure, malformed input");
 }

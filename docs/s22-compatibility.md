@@ -1109,3 +1109,40 @@ missing explicit routed setting in the fixture; both corrected. This is
 not an actual OpenCL scheduler/model test. Physical full-model load and
 end-to-end performance remain unverified. Do not treat this option as
 production-ready until actual confirmation and long-context results.
+
+### First physical model expert-stream result; I/O optimization
+
+373de4e on SM-S908N, 1910 prompt tokens (1906 device tokens), 282
+generated tokens: PP 17.136 tok/s, TG 2.459 tok/s, load 151.947 s.
+Device expert file reads 13029.1875 MiB, cache copies 518.0625 MiB,
+device stall 35.479 s, 3061 device nodes, no reported device loss.
+This is the first reported full-model expert-stream run. Compared with
+the preceding CPU-expert run (same prompt count, 274 generated tokens,
+same 1667 MiB final cache budget), PP 18.240 -> 17.136, TG 2.439 -> 2.459;
+prefill process CPU time 271.33 -> 91.48 s. CPU time is cumulative across
+threads, not elapsed compute time. Load 68.53 -> 151.95 s includes the
+mandatory confirmation path; temperature and exact prompt equality were
+not independently controlled. Not a speed improvement yet. Device
+stall includes dense synchronization, routing, expert file/cache gather
+and uploads; it does not isolate the storage bottleneck.
+
+The next candidate merges contiguous uncached selected expert ranges
+within each existing bounded upload batch. No gap is read and cache hits
+remain copies; the per-read cap is 4 MiB or one expert if larger. The
+reader's existing alignment/bounce and EOF checks remain authoritative.
+Direct-mode bounce reservation is correspondingly larger per shard.
+No extra queue thread, no additional slot, no quantization or arithmetic
+changes. New server turn summary fields prefill_expert_read_calls,
+prefill_expert_upload_calls, prefill_expert_read_s, prefill_expert_upload_s,
+prefill_expert_setup_s measure the serialized path separately (read
+includes bounce copy; upload includes packing/queue sync; setup includes
+slot allocation and initialization). These intervals are subsets of
+prefill wall time; read/upload also overlap the existing stall metric.
+Counts/times are zero on the normal host-expert path. Existing CSV/CLI
+fields are unchanged for this candidate.
+
+Host tests exercise a cache hit splitting contiguous runs, sparse gaps,
+run cap, read failure, exact payload bytes, and a real arena using the CPU
+stand-in: four adjacent experts now require one file-read call per
+projection instead of four. All 8 targeted host tests passed. This does
+not establish the physical phone's speed or sustained thermal behavior.

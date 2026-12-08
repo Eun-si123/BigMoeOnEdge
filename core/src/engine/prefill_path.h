@@ -93,6 +93,11 @@ public:
     uint64_t serial_dense_bytes() const { return arena_ ? arena_->serial_dense_bytes() : 0; }
     uint64_t serial_dense_writes() const { return arena_ ? arena_->serial_dense_writes() : 0; }
     double serial_dense_seconds() const { return arena_ ? arena_->serial_dense_seconds() : 0.0; }
+    uint64_t expert_read_calls() const { return arena_ ? arena_->expert_read_calls() : 0; }
+    uint64_t expert_upload_calls() const { return arena_ ? arena_->expert_upload_calls() : 0; }
+    double expert_read_seconds() const { return arena_ ? arena_->expert_read_seconds() : 0; }
+    double expert_upload_seconds() const { return arena_ ? arena_->expert_upload_seconds() : 0; }
+    double expert_setup_seconds() const { return arena_ ? arena_->expert_setup_seconds() : 0; }
     uint64_t arena_routed_used() const { return arena_ ? arena_->routed_used() : 0; }
     uint64_t arena_routed_demand() const { return arena_ ? arena_->routed_demand() : 0; }
 

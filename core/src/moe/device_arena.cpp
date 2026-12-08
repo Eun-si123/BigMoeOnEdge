@@ -280,10 +280,11 @@ bool DeviceExpertArena::init_slots(ggml_backend_dev_t dev,
     if (!on_demand_ && !build_slots(err)) return false;
 
     // Staging is filled by every shard's reader, so it is aligned for the coarsest of them.
+    expert_read_cap_ = serial_experts_ ? std::max<size_t>(4*1024*1024, (size_t)max_nb2) : (size_t)max_nb2;
     size_t stage_align = pio::vm_page();
     for (const std::string & sp : shard_paths) {
         readers_.push_back(std::unique_ptr<FileReader>(new FileReader()));
-        if (!readers_.back()->open(sp, threads, direct, (size_t) max_nb2)) {
+        if (!readers_.back()->open(sp, threads, direct, expert_read_cap_)) {
             // The file's name, not its path: this message reaches reports copied off the device.
             const size_t slash = sp.find_last_of("/\\");
             err = "cannot open " + (slash == std::string::npos ? sp : sp.substr(slash + 1));
@@ -590,7 +591,10 @@ bool DeviceExpertArena::acquire(std::string & err) {
         }
     }
     try {
-        return build_slots(err);
+        const auto start=std::chrono::steady_clock::now();
+        bool ok=build_slots(err);
+        if(serial_experts_)expert_setup_ns_+=(uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+        return ok;
     } catch (const std::bad_alloc &) {
         free_slots();
         err = "cannot allocate expert slot staging";
@@ -839,16 +843,35 @@ bool DeviceExpertArena::serial_fill(int k,const std::vector<uint8_t> & used) {
     for(int p=0;p<n_proj_;++p) {
         const Proj & pr=L.proj[p];
         auto * w=twins_[0][p][(size_t)L.variant[p]].t;
-        const bool ok=detail::expert_batches((size_t)n_expert_,(size_t)pr.nb2,used,batch_byte_cap_,32,batch_stage_,
-            [&](uint32_t e,void * dst,size_t bytes) {
-                uint64_t cached=0;
-                const void * src=cache_?cache_->resident_slice(L.il,(int)e,p,cached):nullptr;
-                if(src&&cached==bytes){std::memcpy(dst,src,bytes);cache_bytes_+=bytes;return true;}
-                if(readers_[(size_t)pr.file_idx]->read(0,dst,pr.file_off+(uint64_t)e*pr.nb2,bytes)<0)return false;
-                read_bytes_+=bytes;return true;
+        const bool ok=detail::expert_batches_gather((size_t)n_expert_,(size_t)pr.nb2,used,batch_byte_cap_,32,batch_stage_,
+            [&](const uint32_t * ids,size_t count,void * payload) {
+                // Cache lookup is read-only. Count hits only once, when copied,
+                // not when looking ahead to decide where a flash run ends.
+                auto lookup=[&](uint32_t e)->const void * {
+                    uint64_t cached=0;
+                    const void * src=cache_?cache_->resident_slice(L.il,(int)e,p,cached):nullptr;
+                    return cached==pr.nb2?src:nullptr;
+                };
+                size_t hits=0;
+                for(size_t i=0;i<count;++i)if(lookup(ids[i]))++hits;
+                bool gathered=detail::gather_expert_runs(ids,count,(size_t)pr.nb2,expert_read_cap_,payload,lookup,
+                    [&](uint32_t e,void * dst,size_t bytes) {
+                        auto start=std::chrono::steady_clock::now();
+                        auto got=readers_[(size_t)pr.file_idx]->read(0,dst,pr.file_off+(uint64_t)e*pr.nb2,bytes);
+                        expert_read_ns_+=(uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+                        ++expert_read_calls_;
+                        if(got<0)return false;
+                        read_bytes_+=bytes;return true;
+                    });
+                if(gathered)cache_bytes_+=hits*pr.nb2;
+                return gathered;
             },
             [&](const uint32_t * ids,size_t count,const void * payload,size_t bytes){
-                return expert_batch_(w,ids,count,payload,bytes);
+                auto start=std::chrono::steady_clock::now();
+                bool ok=expert_batch_(w,ids,count,payload,bytes);
+                expert_upload_ns_+=(uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+                ++expert_upload_calls_;
+                return ok;
             });
         if(!ok) {
             log_printf(LogLevel::Warn,"experimental OpenCL expert refill failed at layer %d projection %d",L.il,p);

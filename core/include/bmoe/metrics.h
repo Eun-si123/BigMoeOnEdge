@@ -189,6 +189,12 @@ struct RunSummary {
     double prefill_dense_upload_mib = 0.0;
     double prefill_dense_upload_seconds = 0.0;
     uint64_t prefill_dense_upload_writes = 0;
+    // Experimental serialized GPU experts; subintervals of prefill, not additive to stall.
+    uint64_t prefill_expert_read_calls = 0;
+    uint64_t prefill_expert_upload_calls = 0;
+    double prefill_expert_read_seconds = 0;
+    double prefill_expert_upload_seconds = 0;
+    double prefill_expert_setup_seconds = 0;
     // The prefill device this session was asked for at load (RunConfig::prefill), "" where none was;
     // and, where it was asked and the session does not hold it, why (MeasuredKnobs::PrefillWord::why:
     // missing, open, no-room, failed, mismatch, layout). With prefill_device_tokens 0 these say whether a
