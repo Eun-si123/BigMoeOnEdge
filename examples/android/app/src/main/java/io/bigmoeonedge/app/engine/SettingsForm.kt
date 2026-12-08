@@ -133,21 +133,38 @@ fun settingsMatch(query: String, vararg fields: String): Boolean {
     return words.isNotEmpty() && words.all { it in haystack }
 }
 
-/** The same visible rows, once each, ranked by label/key before help text. */
-fun searchSettings(params: List<ParamSpec>, query: String): List<ParamSpec> {
-    val words = searchWords(query)
-    if (words.isEmpty()) return emptyList()
-    return params.filter { it.settable() }.distinctBy { it.key }.mapNotNull { spec ->
+/** Normalize the schema once per table, not once per row on every keystroke. */
+class SettingsSearchIndex(params: List<ParamSpec>) {
+    private data class Entry(val spec: ParamSpec, val primary: String, val secondary: String, val full: String)
+    private fun normalized(fields: List<String>) = fields.flatMap { searchWords(it) }.joinToString(" ")
+    private val entries = params.filter { it.settable() }.distinctBy { it.key }.map { spec ->
         val primary = listOf(spec.label, spec.key, spec.flag)
         val secondary = listOf(spec.group, spec.groupLabel, spec.level)
         val help = listOf(spec.help, spec.details) + spec.choices.flatMap { listOf(it.first, it.second) } +
             spec.special.map { it.second }
-        val rank = when {
-            settingsMatch(query, *primary.toTypedArray()) -> 0
-            settingsMatch(query, *(primary + secondary).toTypedArray()) -> 1
-            settingsMatch(query, *(primary + secondary + help).toTypedArray()) -> 2
-            else -> return@mapNotNull null
+        val p = normalized(primary)
+        val s = p + " " + normalized(secondary)
+        Entry(spec, p, s, s + " " + normalized(help))
+    }
+
+    fun search(query: String): List<ParamSpec> {
+        val words = searchWords(query)
+        if (words.isEmpty()) return emptyList()
+        // Stable order within each rank; no per-query sorting or schema normalization.
+        val ranked = Array(3) { mutableListOf<ParamSpec>() }
+        for (entry in entries) {
+            val rank = when {
+                words.all { it in entry.primary } -> 0
+                words.all { it in entry.secondary } -> 1
+                words.all { it in entry.full } -> 2
+                else -> continue
+            }
+            ranked[rank].add(entry.spec)
         }
-        spec to rank
-    }.sortedBy { it.second }.map { it.first }
+        return ranked.flatMap { it }
+    }
 }
+
+/** Convenience for one-off callers; Settings retains the index. */
+fun searchSettings(params: List<ParamSpec>, query: String): List<ParamSpec> =
+    SettingsSearchIndex(params).search(query)

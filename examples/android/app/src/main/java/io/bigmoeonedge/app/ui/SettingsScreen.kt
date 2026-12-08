@@ -4,6 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -51,10 +54,14 @@ import io.bigmoeonedge.app.engine.setByYou
 import io.bigmoeonedge.app.engine.resettableKeys
 import io.bigmoeonedge.app.engine.advancedCards
 import io.bigmoeonedge.app.engine.settingsCards
-import io.bigmoeonedge.app.engine.searchSettings
+import io.bigmoeonedge.app.engine.SettingsSearchIndex
+import io.bigmoeonedge.app.engine.AndroidExitReport
 import io.bigmoeonedge.app.engine.settingsMatch
 import io.bigmoeonedge.app.engine.valueSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** The open state's keys for the app's own sections: never a group of the table, whose keys are the engine's. */
@@ -107,6 +114,7 @@ fun SettingsScreen(modifier: Modifier = Modifier, target: String = "", onLanded:
     val cfg = engine.config
     // A path is set at launch, not over the API: only a read-only group's (chosen on Models) is shown.
     val settable = remember(params) { params?.filter { it.type != "path" || it.groupReadOnly } }
+    val searchIndex = remember(settable) { SettingsSearchIndex(settable.orEmpty()) }
 
     // A link to one setting lands on it: its card opened ("Set by you" for a value the person set;
     // else its group's card, under Advanced settings for a row the form leaves to the plan); the row
@@ -149,47 +157,59 @@ fun SettingsScreen(modifier: Modifier = Modifier, target: String = "", onLanded:
                 keyboardActions = KeyboardActions(onSearch = { defaultKeyboardAction(ImeAction.Done) }),
             )
             val normalScroll = rememberScrollState()
-            val searchScroll = rememberScrollState()
-            LaunchedEffect(query) { if (searching) searchScroll.scrollTo(0) }
-            Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(if (searching) searchScroll else normalScroll).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (searching) {
-                    val results = remember(settable, query) { searchSettings(settable.orEmpty(), query) }
-                    val share = settingsMatch(query, "Serve on the network", "LAN Wi-Fi Ethernet address API key port")
-                    val look = settingsMatch(query, "Appearance", "theme light dark system")
-                    val app = settingsMatch(query, "This app", "Start engine Stop engine")
-                    val metrics = settingsMatch(query, "Metrics", "live figures CSV recording")
-                    val updates = io.bigmoeonedge.app.BuildConfig.RELEASE_UPDATES && settingsMatch(query, "Updates", "Check for updates")
-                    val localCount = listOf(share, look, app, metrics, updates).count { it }
-                    Text("${results.size + localCount} results", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (settable == null || cfg == null) {
-                        Hint("Engine settings are unavailable until the engine starts.")
-                    } else {
-                        val decisions = remember(cfg.plan) { cfg.plan.orEmpty().associateBy { it.knob } }
-                        if (!cfg.valid) Text("Configuration invalid: ${cfg.error}", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                        if (cfg.reloadRequired || cfg.reloadKeys.isNotEmpty()) Hint("Some changes only take effect after the model is reloaded.")
-                        results.forEach { spec ->
-                            key(spec.key) {
-                                BmoeCard(padding = 12.dp) {
-                                    Text(spec.groupLabel.ifEmpty { spec.group }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    ParamRow(spec, cfg, decisions[spec.key], readOnly = spec.groupReadOnly, landing = false,
-                                        onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) }, showLevel = true)
-                                }
+            if (searching) {
+                val results = remember(searchIndex, query) { searchIndex.search(query) }
+                val share = settingsMatch(query, "Serve on the network", "LAN Wi-Fi Ethernet address API key port")
+                val look = settingsMatch(query, "Appearance", "theme light dark system")
+                val app = settingsMatch(query, "This app", "Start engine Stop engine Android exit report crash log memory OOM")
+                val metrics = settingsMatch(query, "Metrics", "live figures CSV recording")
+                val updates = io.bigmoeonedge.app.BuildConfig.RELEASE_UPDATES && settingsMatch(query, "Updates", "Check for updates")
+                val localCount = listOf(share, look, app, metrics, updates).count { it }
+                val listState = rememberLazyListState()
+                LaunchedEffect(query) { listState.scrollToItem(0) }
+                val decisions = remember(cfg?.plan) { cfg?.plan.orEmpty().associateBy { it.knob } }
+                // Compose and measure only visible rows, not every matching input/dropdown.
+                // Stable keys keep an edited row's state when its value/source changes.
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    state = listState,
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    item("search:status") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${results.size + localCount} results", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (settable == null || cfg == null) Hint("Engine settings are unavailable until the engine starts.")
+                            else {
+                                if (!cfg.valid) Text("Configuration invalid: ${cfg.error}", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                                if (cfg.reloadRequired || cfg.reloadKeys.isNotEmpty()) Hint("Some changes only take effect after the model is reloaded.")
                             }
                         }
                     }
-                    if (share) {
+                    if (cfg != null) items(results, key = { "param:" + it.key }, contentType = { it.type }) { spec ->
+                        BmoeCard(padding = 12.dp) {
+                            Text(spec.groupLabel.ifEmpty { spec.group }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ParamRow(spec, cfg, decisions[spec.key], readOnly = spec.groupReadOnly, landing = false,
+                                onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) }, showLevel = true)
+                        }
+                    }
+                    if (share) item("search:share") {
                         val ctx = contextWarning(engine.info?.model.takeIf { engine.serverUp && engine.info?.ready == true }, params)
                         ShareSection(true, {}, engine.port, ctx) { jump = it }
                     }
-                    if (look) BmoeCard(padding = 12.dp) { Text("Appearance"); Appearance() }
-                    if (app) BmoeCard(padding = 12.dp) { Text("This app"); AppSettings(engine.serverUp) }
-                    if (metrics) TextButton(onClick = onOpenMetrics) { Text("Metrics") }
-                    if (updates) Updates(engine.serverUp)
-                    if (results.isEmpty() && localCount == 0) Hint("No matching settings. Try a shorter word or a CLI option name.")
-                } else {
+                    if (look) item("search:appearance") { BmoeCard(padding = 12.dp) { Text("Appearance"); Appearance() } }
+                    if (app) item("search:app") { BmoeCard(padding = 12.dp) { Text("This app"); AppSettings(engine.serverUp) } }
+                    if (metrics) item("search:metrics") { TextButton(onClick = onOpenMetrics) { Text("Metrics") } }
+                    if (updates) item("search:updates") { Updates(engine.serverUp) }
+                    if (results.isEmpty() && localCount == 0) item("search:empty") {
+                        Hint("No matching settings. Try a shorter word or a CLI option name.")
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(normalScroll).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 // First, because it is the one setting that reaches past this phone; its header says the state
                 // with the card folded.
                 val ctx = contextWarning(engine.info?.model.takeIf { engine.serverUp && engine.info?.ready == true }, params)
@@ -556,10 +576,33 @@ private fun Appearance() {
 @Composable
 private fun AppSettings(serverUp: Boolean) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var collecting by remember { mutableStateOf(false) }
+    var reportStatus by remember { mutableStateOf("") }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(shape = Corner, onClick = { Engine.stop(context) }, enabled = serverUp, modifier = Modifier.weight(1f)) { Text("Stop engine") }
         OutlinedButton(shape = Corner, onClick = { Engine.start(context) }, enabled = !serverUp, modifier = Modifier.weight(1f)) { Text("Start engine") }
     }
+    OutlinedButton(
+        shape = Corner, enabled = !collecting, modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            collecting = true
+            scope.launch {
+                try {
+                    val report = withContext(Dispatchers.IO) { AndroidExitReport.collect(context) }
+                    clipboard.setText(AnnotatedString(report))
+                    reportStatus = "Copied Android exit report."
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reportStatus = "Could not read exit history: " + (e.message ?: e.javaClass.simpleName)
+                } finally { collecting = false }
+            }
+        },
+    ) { Text(if (collecting) "Reading exit history…" else "Copy Android exit report") }
+    Hint("Android 11+: system-recorded reasons for this app's previous process exits. No prompts, traces or other apps' logs are collected.")
+    if (reportStatus.isNotEmpty()) Hint(reportStatus)
 }
 
 /**

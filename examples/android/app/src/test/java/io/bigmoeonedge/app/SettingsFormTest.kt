@@ -12,6 +12,7 @@ import io.bigmoeonedge.app.engine.resettableKeys
 import io.bigmoeonedge.app.engine.sameValue
 import io.bigmoeonedge.app.engine.settingsCards
 import io.bigmoeonedge.app.engine.searchSettings
+import io.bigmoeonedge.app.engine.SettingsSearchIndex
 import io.bigmoeonedge.app.engine.settingsMatch
 import io.bigmoeonedge.app.engine.valueSource
 import org.json.JSONArray
@@ -41,6 +42,58 @@ class SettingsFormTest {
             ]""",
         ),
     )
+
+    private fun legacySearch(params: List<ParamSpec>, query: String): List<ParamSpec> {
+        if (query.trim().split(Regex("[\\s_-]+")).all { it.isEmpty() }) return emptyList()
+        return params.filter { it.type != "path" || it.groupReadOnly }.distinctBy { it.key }.mapNotNull { spec ->
+            val primary = listOf(spec.label, spec.key, spec.flag)
+            val secondary = listOf(spec.group, spec.groupLabel, spec.level)
+            val help = listOf(spec.help, spec.details) + spec.choices.flatMap { listOf(it.first, it.second) } +
+                spec.special.map { it.second }
+            val rank = when {
+                settingsMatch(query, *primary.toTypedArray()) -> 0
+                settingsMatch(query, *(primary + secondary).toTypedArray()) -> 1
+                settingsMatch(query, *(primary + secondary + help).toTypedArray()) -> 2
+                else -> return@mapNotNull null
+            }
+            spec to rank
+        }.sortedBy { it.second }.map { it.first }
+    }
+
+    @Test
+    fun indexedSearchMatchesLegacyOnLargeSchemaAndMeasuresQueryCost() {
+        val large = (0 until 35).flatMap { n -> table.map { it.copy(key = "${it.key}-$n") } }
+        val index = SettingsSearchIndex(large)
+        val queries = listOf("c", "ca", "cac", "cache", "expert cache", "trace", "parallel reads", "missing")
+        for (query in queries) assertEquals(legacySearch(large, query), index.search(query))
+        fun measure(search: (String) -> List<ParamSpec>): Long {
+            var count = 0
+            val start = System.nanoTime()
+            repeat(20) { queries.forEach { count += search(it).size } }
+            val elapsed = System.nanoTime() - start
+            assertTrue(count > 0)
+            return elapsed
+        }
+        // Warm both implementations, then use alternating order.
+        measure { legacySearch(large, it) }; measure(index::search)
+        val old1 = measure { legacySearch(large, it) }
+        val new1 = measure(index::search)
+        val new2 = measure(index::search)
+        val old2 = measure { legacySearch(large, it) }
+        println("Search microbenchmark: ${large.size} synthetic rows, 320 queries each, legacy_ms=${(old1+old2)/1e6}, indexed_ms=${(new1+new2)/1e6}")
+    }
+
+    @Test
+    fun reusedIndexKeepsStableRanksAcrossQueriesAndSchemaChanges() {
+        val index = SettingsSearchIndex(table)
+        for (q in listOf("c", "ca", "cache", "--trace", "drop cold", "parallel reads", "", "--", "absent")) {
+            assertEquals(legacySearch(table, q), index.search(q))
+        }
+        assertEquals(listOf("cache", "warm", "dbg", "exp"), index.search("cache").map { it.key })
+        val changed = table.map { if (it.key == "exp") it.copy(label = "New label") else it }
+        assertTrue(SettingsSearchIndex(changed).search("drop cold").isEmpty())
+        assertEquals(listOf("exp"), index.search("drop cold").map { it.key })
+    }
 
     @Test
     fun searchFindsAdvancedAndBasicRowsWithoutDuplicates() {
