@@ -2239,7 +2239,7 @@ bool Session::Impl::open_prefill_device(Opening & o) {
     prefill_lost = "open";
     // A layout the arena cannot address is the backend's with this model, every load alike: a
     // verdict, as a failed check is, so the next plan does not arm it again.
-    if (prefill->layout_refused()) {
+    if (!cfg.prefill.opencl_experts && prefill->layout_refused()) {
         prefill_lost = "layout";
         prefill_check_refused = true;
     }
@@ -2383,6 +2383,13 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         clear_memory(c);
     }
     // dt:open.prefill.confirm
+    if (!unchecked.empty() && cfg.prefill.opencl_experts) {
+        why = "experimental OpenCL expert verification unavailable: " + unchecked;
+        prefill_lost = "unchecked";
+        if (!cfg.prefill.best_effort) return o.fail(why);
+        hand_back_prefill(why);
+        return true;
+    }
     if (!unchecked.empty()) {
         log_printf(LogLevel::Warn, "prefill-device %s not confirmed: %s; kept as set", cfg.prefill.device.c_str(),
                    unchecked.c_str());
@@ -2394,7 +2401,7 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
                cfg.prefill.device.c_str(), want, rows, cmp.agree() * 100.0, cmp.nmse(), cmp.kld, cmp.kld_max, host_s,
                dev_s, why.empty() ? "" : " - ", why.c_str());
     if (!why.empty()) {
-        prefill_check_refused = true;
+        prefill_check_refused = !cfg.prefill.opencl_experts;
         const std::string perr = cfg.prefill.device + " is not kept as the prefill device: " + why;
         if (!cfg.prefill.best_effort) return o.fail(perr);
         hand_back_prefill(perr);
@@ -3071,7 +3078,7 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     // device, where it would not open (an allocation another program's memory can fail for a moment):
     // that counts as one more load that did not keep it, not as a refusal.
     // dt:open.prefill-record
-    if (!cfg.prefill.device.empty())
+    if (!cfg.prefill.device.empty() && !cfg.prefill.opencl_experts)
         im.trials.result.set_prefill_word({cfg.prefill.device,
                                            im.prefill                 ? 1
                                            : im.prefill_check_refused ? -1

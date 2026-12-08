@@ -268,6 +268,15 @@ ValidationResult validate(const RunConfig & cfg) {
                         std::to_string(cfg.n_gpu_layers) + ": the two describe one placement and must agree.");
     }
 
+    if (cfg.prefill.opencl_experts &&
+        (cfg.prefill.device != "GPUOpenCL" || !cfg.moe.enabled || !cfg.prefill.verify ||
+         cfg.prefill.slots != 1 || !cfg.prefill.slots_on_demand ||
+         cfg.prefill.min_tokens < 64 || cfg.prefill.min_tokens > PrefillDeviceConfig::max_outputs ||
+         cfg.n_ctx <= cfg.prefill.min_tokens || cfg.prefill.test_host_experts)) {
+        return fail("{prefill-opencl-experts} requires GPUOpenCL, streamed experts, verification, "
+                    "one on-demand slot and a confirmable width of 64–128 tokens");
+    }
+
     if (cfg.prefill.enabled()) {
         // The prefill device loads as the model's only device, with no layer on it; placed layers
         // would all land on that one device instead of where they were placed.

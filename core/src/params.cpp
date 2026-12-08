@@ -1012,6 +1012,16 @@ std::vector<ParamDesc> build() {
         t.push_back(d);
     }
     {
+        ParamDesc d = row("prefill-opencl-experts", "Experimental S22 GPU experts", G::Prefill, L::Experimental,
+                          "Opt in to bounded, serial GPU expert streaming on the tested Adreno 730 driver. "
+                          "Requires GPUOpenCL, MoE streaming, one on-demand slot, verification and width 64–128.");
+        d.type = ParamType::Bool;
+        d.flag.clear();
+        d.switches = {{"--prefill-opencl-experts", "true"}, {"--no-prefill-opencl-experts", "false"}};
+        bind_bool(d, [](RunConfig & c) -> bool & { return c.prefill.opencl_experts; });
+        t.push_back(d);
+    }
+    {
         ParamDesc d = row("prefill-best-effort", "Prefill device is optional", G::Prefill, L::Experimental,
                           "If the prefill device cannot be set up, run the prefill on the CPU instead of failing "
                           "the load. --auto sets it when it chose the device itself.");

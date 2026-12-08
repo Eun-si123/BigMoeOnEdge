@@ -553,6 +553,10 @@ struct PrefillDeviceConfig {
     // its own must ask for - a speed-up the planner chose is never a reason for a model not to load.
     bool best_effort = false;
 
+    // Explicit experimental path for the physically validated S22 OpenCL
+    // compiler/driver. Never selected by auto-planning.
+    bool opencl_experts = false;
+
     // Confirm the device on THIS model before the session keeps it: one prefill of a fixed text
     // computed on the host and on the device, compared row by row. A device that does not pick the
     // host's next token in nearly every row is handed back like one that failed to open

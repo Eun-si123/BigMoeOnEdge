@@ -71,7 +71,7 @@ public:
               bool direct,
               int n_slots,
               bool on_demand,
-              std::string & err);
+              std::string & err, bool opencl_experts = false);
 
     // The other way to open an arena: no expert slots at all, the experts stay with the host's
     // streamer and their matmuls run on the CPU, and only the layers' other weights ride the dense
@@ -82,6 +82,9 @@ public:
     bool init_host_experts(ggml_backend_dev_t dev, std::string & err);
     void set_test_serial_dense(bool on) { if (on) serial_dense_ = true; }
     bool host_experts() const { return host_experts_; }
+    bool serial_experts() const { return serial_experts_; }
+    size_t slot_loan_bytes() const { return serial_experts_ ? slot_peak_bytes_ : slot_bytes_; }
+    bool check_expert_matmul(const ggml_tensor * t,int il);
 
     // `on_demand` (init): the expert slots are not held for the session. acquire() builds them
     // before a device graph and release() gives them back after the last one, so between prefills
@@ -185,6 +188,10 @@ public:
     int n_layers() const { return (int) order_.size(); }
 
 private:
+    friend struct DeviceExpertArenaTestAccess;
+    bool init_slots(ggml_backend_dev_t dev,const std::vector<std::string> & shard_paths,
+                    const std::vector<LayerExperts> & layers,int threads,bool direct,
+                    int n_slots,bool on_demand,std::string & err);
     struct Proj {
         uint64_t file_off = 0;
         uint64_t nb2 = 0;
@@ -225,6 +232,7 @@ private:
         std::vector<std::array<size_t, GGML_MAX_DIMS>> host_nb;
     };
 
+    bool serial_fill(int k,const std::vector<uint8_t> & used);
     void worker(int lane);
     // Queue layer k's experts that `want` marks (all when null) and are not queued yet this graph;
     // `front` puts them ahead of everything waiting. Caller holds mu_.
@@ -269,6 +277,18 @@ private:
     bool layout_refused_ = false;
     bool host_experts_ = false;
     bool serial_dense_ = false;
+    bool serial_experts_ = false;
+    size_t slot_peak_bytes_ = 0;
+    static constexpr size_t batch_byte_cap_ = 32 * 1024 * 1024;
+    std::vector<uint8_t> batch_stage_;
+    int serial_ready_k_ = -1;
+    std::vector<uint8_t> serial_seen_;
+    using ExpertPrepare = bool (*)(ggml_tensor *,const void *,size_t);
+    using ExpertSupports = bool (*)(ggml_backend_dev_t,const ggml_tensor *);
+    using ExpertBatch = bool (*)(ggml_tensor *,const uint32_t *,size_t,const void *,size_t);
+    ExpertPrepare expert_prepare_ = nullptr;
+    ExpertSupports expert_supports_ = nullptr;
+    ExpertBatch expert_batch_ = nullptr;
     using StreamUpload = bool (*)(ggml_tensor *, void *, const void *, size_t);
     using StreamUploadSupports = bool (*)(ggml_type);
     StreamUpload stream_upload_ = nullptr;

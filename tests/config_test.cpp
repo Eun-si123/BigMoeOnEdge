@@ -572,6 +572,19 @@ int main() {
         c.n_ubatch = 0;
         c.moe.enabled = true;
         expect_ok("prefill device with streaming (the expert arena)", c);
+        {
+            auto x=c;
+            x.prefill.opencl_experts=true;
+            expect_fail("experimental OpenCL experts reject other devices",x);
+            x.prefill.device="GPUOpenCL";
+            expect_fail("experimental OpenCL experts reject held/two slots",x);
+            x.prefill.slots=1;x.prefill.slots_on_demand=true;x.prefill.min_tokens=64;
+            expect_ok("explicit experimental one-slot OpenCL expert configuration",x);
+            x.prefill.verify=false;expect_fail("experimental experts require verification",x);
+            x.prefill.verify=true;x.prefill.min_tokens=256;expect_fail("experimental experts reject unconfirmable width",x);
+            x.prefill.min_tokens=64;x.moe.enabled=false;expect_fail("experimental experts require streaming",x);
+            x.moe.enabled=true;x.prefill.device.clear();expect_fail("experimental experts require a device",x);
+        }
         c.prefill.routed = true;
         expect_ok("routed arena with streaming", c);
         c.prefill.routed_full_frac = 0.0f;

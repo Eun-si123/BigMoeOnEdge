@@ -163,17 +163,17 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
     const auto reg = ggml_backend_dev_backend_reg(devs_[0]);
     const bool opencl = reg && std::strcmp(ggml_backend_reg_name(reg), "OpenCL") == 0;
     // dt:open.prefill.host-experts
-    if (cfg.test_host_experts || opencl) {
+    if (cfg.test_host_experts || (opencl && !cfg.opencl_experts)) {
         if (!arena_->init_host_experts(devs_[0], perr)) {
             err = "prefill device " + cfg.device + " arena: " + perr;
             return false;
         }
     } else if (!arena_->init(devs_[0], arena_shards_, arena_layers_, cfg.load_threads, moe.o_direct, cfg.slots,
-                             cfg.slots_on_demand, perr)) {
+                             cfg.slots_on_demand, perr, cfg.opencl_experts)) {
         // A device that cannot hold the experts one at a time can still take the layers' other
         // matrices, which are the larger part of a sparse model's prefill arithmetic; the experts'
         // matmuls stay on the CPU, served by the streamer as on a host prefill.
-        if (!arena_->layout_refused()) {
+        if (cfg.opencl_experts || !arena_->layout_refused()) {
             err = "prefill device " + cfg.device + " expert arena: " + perr;
             return false;
         }
@@ -207,6 +207,10 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
                    (double) arena_->dense_converted_bytes() / (1024.0 * 1024.0));
     if (arena_->host_experts())
         log_printf(LogLevel::Info, "prefill-device expert arena: none, the experts' matmuls run on the CPU");
+    else if (arena_->serial_experts())
+        log_printf(LogLevel::Info,"prefill-device experimental OpenCL experts: %d layers, one %.1f MiB slot, %.1f MiB peak loan, serialized batches",
+                   arena_->n_layers(),(double)arena_->slot_bytes()/(1024*1024),
+                   (double)arena_->slot_loan_bytes()/(1024*1024));
     else
         log_printf(LogLevel::Info, "prefill-device expert arena: %d layers through %d slot%s of %.1f MiB, %d loaders%s",
                    arena_->n_layers(), arena_->n_slots(), arena_->n_slots() == 1 ? "" : "s",
@@ -228,7 +232,7 @@ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
 bool PrefillPath::reserve_on_device(llama_context * ctx, const llama_vocab * vocab, int n_tokens) {
     request_compute_reservation(ctx);
     std::vector<llama_token> toks((size_t) n_tokens, filler_token(vocab));
-    place(true);
+    if (!place(true) && arena_ && arena_->serial_experts()) return false;
     const int rc = decode(ctx, llama_batch_get_one(toks.data(), n_tokens));
     place(false);
     llama_memory_clear(llama_get_memory(ctx), /*data=*/false);
@@ -249,7 +253,7 @@ bool PrefillPath::place(bool on_device, bool hold_slots) {
     if (!dev_) return false;
     const bool turns = arena_ && arena_->on_demand();
     if (on_device && turns && !arena_->slots_held()) {
-        if (cache_) cache_->lend_cache(arena_->slot_bytes());
+        if (cache_) cache_->lend_cache(arena_->slot_loan_bytes());
         std::string err;
         if (!arena_->acquire(err)) {
             if (cache_) cache_->return_cache();
@@ -280,7 +284,10 @@ bool PrefillPath::place(bool on_device, bool hold_slots) {
 
 int PrefillPath::decode(llama_context * ctx, const llama_batch & b) {
     const bool dev = arena_ && dev_ && dev_->on_device();
-    if (dev) arena_->begin_graph();
+    if (dev) {
+        arena_->begin_graph();
+        if (arena_->serial_experts() && arena_->failed()) { arena_->end_graph(); return -1; }
+    }
     int rc = llama_decode(ctx, b);
     if (dev) {
         arena_->end_graph();
@@ -291,7 +298,10 @@ int PrefillPath::decode(llama_context * ctx, const llama_batch & b) {
 
 int PrefillPath::decode_ext(llama_context * ctx, llama_batch_ext * b) {
     const bool dev = arena_ && dev_ && dev_->on_device();
-    if (dev) arena_->begin_graph();
+    if (dev) {
+        arena_->begin_graph();
+        if (arena_->serial_experts() && arena_->failed()) { arena_->end_graph(); return -1; }
+    }
     int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, b);
     if (dev) {
         arena_->end_graph();

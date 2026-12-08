@@ -1334,10 +1334,15 @@ bool RouterHook::arena_eval(ggml_tensor * t, bool ask, bool probe_ask) {
     const int dl = tn::is_moe_node(t->name) ? tn::node_layer(t->name, tn::k_topk_node) : -1;
     const int nl = tn::any_node_layer(t->name);
     const bool layer_end = nl >= 0 && nl < (int) last_node_.size() && last_node_[(size_t) nl] == t->name;
-    if (ask) return dl >= 0 || layer_end || probe_ask;
-    if (dl >= 0) device_arena_->barrier(dl, t);
+    const bool experimental = device_arena_->serial_experts();
+    const bool active = (t->flags & GGML_TENSOR_FLAG_COMPUTE) != 0;
+    const bool expert_op = experimental && active && t->op == GGML_OP_MUL_MAT_ID;
+    if (ask) return dl >= 0 || layer_end || expert_op || probe_ask;
+    if (experimental && device_arena_->failed()) return false;
+    if (dl >= 0 && (!experimental || active)) device_arena_->barrier(dl, t);
+    if (expert_op && !device_arena_->check_expert_matmul(t,nl)) return false;
     if (layer_end) device_arena_->dense_barrier(nl);
-    return true;
+    return !experimental || !device_arena_->failed();
 }
 
 // The same pacing for an arena whose experts stay on the host: only the layer ends, where the next

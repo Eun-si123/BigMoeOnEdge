@@ -1692,8 +1692,11 @@ flowchart TD
 - parent: `open.prefill.open`
 - when: opening, streaming
 - code: `core/src/engine/prefill_path.cpp` · `PrefillPath::open_arena`
-- condition: `if (cfg.test_host_experts || opencl) {`
-- The arena takes the experts one at a time into its slots → they ride the slots.
+- condition: `if (cfg.test_host_experts || (opencl && !cfg.opencl_experts)) {`
+- Default OpenCL → host experts. Explicit experimental OpenCL experts use one
+  on-demand slot and serialized, bounded indexed refills at the routing node;
+  unsupported shapes, drivers or allocation failures refuse this opt-in.
+- Other backends that can address experts individually → they ride the slots.
 - It refuses the device's layout of them (padded past an expert's share, or not addressable per
   expert) → the arena opens without expert slots: the layers' other weights ride the dense slots,
   the experts stay with the streamer and their matmuls run on the CPU, in the same graph.
@@ -1714,7 +1717,8 @@ flowchart TD
 - condition: `if (!unchecked.empty()) {`
 - condition: `if (!why.empty()) {`
 - It runs when `prefill.verify` is set.
-- Could not check (no tokens, no graph as wide) → kept as set.
+- Could not check (no tokens, no graph as wide) → kept as set, except the
+  explicit OpenCL expert experiment, which requires a real check.
 - Disagrees, no room or failed → refused (`prefill_check_refused`). Then:
   - best-effort → handed back;
   - otherwise → the open fails.
@@ -1722,7 +1726,8 @@ flowchart TD
 #### `open.prefill-record` — What came of the prefill device, for this model's record
 - parent: —
 - code: `core/src/engine/session.cpp` · `Session::open_placed`
-- condition: `if (!cfg.prefill.device.empty())`
+- condition: `if (!cfg.prefill.device.empty() && !cfg.prefill.opencl_experts)`
+- The experimental OpenCL expert path never updates the normal prefill device verdict.
 - The record holds one of three words:
   - `+1` → kept;
   - `-1` → refused by its check;

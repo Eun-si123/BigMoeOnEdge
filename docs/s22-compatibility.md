@@ -1051,3 +1051,61 @@ trials and exact physical layout after each measured route. Compact
 payload gathering and reset/verification are excluded from timed API
 intervals. Final output checked against CPU and sampled FP32 oracle.
 No actual model offload, planner changes, or production activation.
+
+### Physical indexed upload and opt-in model integration
+
+50839c5 on SM-S908N (Adreno 730, Android 16, driver 0c393b63cf):
+7/7 indexed batch fixtures, every raw SoA plane exact, final reference
+NMSE <=3.44e-7. For 256 synthetic 512x512 Q4_K experts, 8/32/128/256
+uploads were 6.989/26.773/115.464/215.246 ms serial and
+1.742/2.750/12.956/27.495 ms indexed (4.01/9.74/8.91/7.83x).
+These are two alternating-order samples, not whole-model results;
+gathering/reset/verification and flash I/O excluded. At 256 tokens,
+resident matmul CPU/GPU ms: Q4 up 33.629/29.229, down 38.353/26.902;
+Q5 up 53.948/31.959, down 57.376/29.091;
+Q6 up 67.681/37.271, down 71.526/34.572.
+
+First actual-model implementation, default OFF:
+`--prefill-opencl-experts --prefill-device GPUOpenCL --prefill-slots 1
+--prefill-slots-on-demand --prefill-verify --prefill-min-tokens 128`
+with MoE streaming. In the Android settings (Advanced/experimental
+Prefill group), disable automatic planning for the experiment, enable
+Experimental S22 GPU experts, Prefill slots share the cache, and Confirm
+the prefill device; set slot count 1 and width 64–128. Keep all other
+known-good settings. Set the experimental option OFF to return to the
+previous mixed CPU-expert/OpenCL-dense path. The normal auto planner and
+device verdict are not changed by this experiment.
+
+Only explicitly prepared arena buffers, identified by their stable
+metadata ownership, are eligible for A730 expert kernels. The backend
+requires the exact physically tested device/compiler/driver, contiguous
+Q4_K/Q5_K/Q6_K expert matrices, bounded size, and no auxiliary Q5 expanded
+scale buffers. CPU-bound model tensors do not become globally eligible.
+At each routing callback the one slot is synchronously filled from the
+expert cache or GGUF shard, up to 32 experts / 32 MiB per upload.
+The payload is indexed into existing SoA buffers. No parallel OpenCL
+queue calls, no speculative expert prefetch. Reorder routing for each
+projection (the verified synthetic behavior). Decode rebinds original
+host tensors; loaned cache space is returned. Track peak slot+initial
+zero/upload scratch+batch storage and refuse if measured memory
+headroom is insufficient. Initialization still relies on the vendor
+backend's existing allocation path, which can abort on driver errors;
+headroom is not a guarantee against Android memory pressure.
+
+Check every expert projection's actual slot identity and output buffer
+and refuse a graph with missing layers/projections, invalid routing,
+or failed reads/uploads. Whole-model confirmation remains mandatory;
+an unchecked experiment cannot be kept. Experimental results do not
+poison the normal prefill verdict. First implementation streams all
+supported projections on wide prefill, not a dynamic CPU/GPU policy.
+
+Host integration test uses a CPU buffer stand-in for the OpenCL seam
+and the actual DeviceExpertArena, real file reads, two layers of different
+quant variants, padded top-k router stride, and CPU graph results compared
+with original fully resident weights. It checks routed byte count,
+invalid/stale routing and original host binding restoration. Two initial
+test failures exposed the CPU buffer type's null device field and a
+missing explicit routed setting in the fixture; both corrected. This is
+not an actual OpenCL scheduler/model test. Physical full-model load and
+end-to-end performance remain unverified. Do not treat this option as
+production-ready until actual confirmation and long-context results.

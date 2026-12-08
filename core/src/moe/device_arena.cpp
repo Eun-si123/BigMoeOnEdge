@@ -1,4 +1,5 @@
 #include "device_arena.h"
+#include "expert_batch.h"
 
 #include "bmoe/log.h"
 
@@ -105,7 +106,7 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
                              bool direct,
                              int n_slots,
                              bool on_demand,
-                             std::string & err) {
+                             std::string & err, bool opencl_experts) {
     if (!dev || threads < 1) {
         err = "no device or no loader thread";
         return false;
@@ -114,6 +115,32 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
         err = "the arena has one or two expert slots";
         return false;
     }
+    serial_experts_ = opencl_experts;
+    if (serial_experts_) {
+        const auto reg = ggml_backend_dev_backend_reg(dev);
+        if (!reg || std::strcmp(ggml_backend_reg_name(reg),"OpenCL") != 0 || n_slots != 1 || !on_demand) {
+            err = "experimental OpenCL experts require a single on-demand OpenCL slot";
+            return false;
+        }
+        expert_prepare_ = reinterpret_cast<ExpertPrepare>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_stream_prepare"));
+        expert_supports_ = reinterpret_cast<ExpertSupports>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_stream_supports"));
+        expert_batch_ = reinterpret_cast<ExpertBatch>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_stream_batch"));
+        stream_upload_ = reinterpret_cast<StreamUpload>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_stream_upload"));
+        stream_upload_supports_ = reinterpret_cast<StreamUploadSupports>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_stream_upload_supports"));
+        if (!expert_prepare_ || !expert_supports_ || !expert_batch_ || !stream_upload_ || !stream_upload_supports_) {
+            err = "OpenCL module lacks the experimental expert streaming seam";
+            return false;
+        }
+        serial_dense_ = true;
+        threads = 1; // First integration: no driver calls from loader threads.
+    }
+    return init_slots(dev,shard_paths,layers,threads,direct,n_slots,on_demand,err);
+}
+
+bool DeviceExpertArena::init_slots(ggml_backend_dev_t dev,
+                                   const std::vector<std::string> & shard_paths,
+                                   const std::vector<LayerExperts> & layers,int threads,
+                                   bool direct,int n_slots,bool on_demand,std::string & err) {
     n_slots_ = n_slots;
 
     // The bound layers, in graph order, and the distinct (type, shape) variants of each projection.
@@ -173,11 +200,23 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
     const size_t align = ggml_backend_buft_get_alignment(buft);
     size_t region_off[ExpertLayout::max_slots] = {};
     size_t slot_size = 0;
-    size_t n_tensors = 0;
+    size_t n_tensors = 0, max_tensor = 0;
     for (int p = 0; p < n_proj_; ++p) {
         size_t biggest = 0;
         for (const ggml_tensor * v : variants[p]) {
-            const size_t dev = ggml_backend_buft_get_alloc_size(buft, v);
+            const size_t dev_bytes = ggml_backend_buft_get_alloc_size(buft, v);
+            if (serial_experts_) {
+                if (!expert_supports_(dev,v) || v->nb[2] > batch_byte_cap_ || dev_bytes > ggml_backend_buft_get_max_size(buft)) {
+                    layout_refused_ = true;
+                    err = std::string("experimental OpenCL expert shape/type/driver unsupported: ") + v->name;
+                    return false;
+                }
+                biggest = std::max(biggest,dev_bytes);
+                max_tensor = std::max(max_tensor,ggml_nbytes(v));
+                ++n_tensors;
+                continue;
+            }
+            const size_t dev = dev_bytes;
             if (dev % (size_t) n_expert_ != 0 || dev / (size_t) n_expert_ < (size_t) v->nb[2]) {
                 layout_refused_ = true;
                 err = std::string("the device lays out ") + v->name +
@@ -213,6 +252,18 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
         slot_size += GGML_PAD(biggest, align);
     }
     slot_bytes_ = (size_t) n_slots_ * slot_size;
+    if (serial_experts_) {
+        if (slot_size > ggml_backend_buft_get_max_size(buft) ||
+            align > ggml_backend_buft_get_max_size(buft)-slot_size) {
+            err = "experimental OpenCL expert slot exceeds device allocation limit";
+            return false;
+        }
+        // Account for initialization zeros plus temporary GPU upload and
+        // bounded host/device batch payloads. Cache loan is conservative.
+        slot_bytes_ += align;
+        slot_peak_bytes_ = slot_bytes_ + 2*max_tensor + 2*batch_byte_cap_ + (size_t)max_nb2;
+        serial_seen_.assign(order_.size(),0);
+    }
 
     for (int p = 0; p < ExpertLayout::max_slots; ++p) {
         variants_[p] = variants[p];
@@ -240,8 +291,8 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
         }
         stage_align = std::max(stage_align, readers_.back()->buffer_align());
     }
-    staging_.assign((size_t) threads, nullptr);
-    for (int i = 0; i < threads; ++i) {
+    staging_.assign(serial_experts_ ? 0 : (size_t)threads, nullptr);
+    for (size_t i = 0; i < staging_.size(); ++i) {
         staging_[(size_t) i] = pio::alloc_aligned(stage_align, (size_t) max_nb2);
         if (!staging_[(size_t) i]) {
             err = "cannot allocate loader staging";
@@ -252,8 +303,9 @@ bool DeviceExpertArena::init(ggml_backend_dev_t dev,
     sched_.assign(order_.size(), std::vector<uint8_t>((size_t) n_expert_, 0));
     prev_.assign(order_.size(), std::vector<uint8_t>((size_t) n_expert_, 0));
     have_prev_.assign(order_.size(), false);
-    for (int i = 0; i < threads; ++i)
-        threads_.emplace_back(&DeviceExpertArena::worker, this, i);
+    if (!serial_experts_)
+        for (int i = 0; i < threads; ++i)
+            threads_.emplace_back(&DeviceExpertArena::worker, this, i);
     return true;
 }
 
@@ -471,6 +523,11 @@ bool DeviceExpertArena::build_slots(std::string & err) {
                     err = std::string("cannot place an expert slot tensor for ") + variants_[p][v]->name;
                     return fail_slots();
                 }
+                if (serial_experts_) {
+                    zmax = std::max(zmax,ggml_nbytes(w.t));
+                    twins_[s][p].push_back(std::move(w));
+                    continue;
+                }
                 // One single-expert tensor per expert, placed where the device keeps that expert. Not
                 // views: a view may not reach past the file-sized extent of its source, and on a
                 // backend whose per-expert stride is wider than the file's the last experts would.
@@ -497,8 +554,14 @@ bool DeviceExpertArena::build_slots(std::string & err) {
         std::vector<uint8_t> zeros(zmax, 0);
         for (int s = 0; s < n_slots_; ++s)
             for (int p = 0; p < n_proj_; ++p)
-                for (Twin & w : twins_[s][p])
-                    ggml_backend_tensor_set(w.t, zeros.data(), 0, ggml_nbytes(w.t));
+                for (Twin & w : twins_[s][p]) {
+                    if (serial_experts_) {
+                        if (!expert_prepare_(w.t,zeros.data(),ggml_nbytes(w.t))) {
+                            err = std::string("cannot prepare experimental expert slot ") + w.t->name;
+                            return fail_slots();
+                        }
+                    } else ggml_backend_tensor_set(w.t, zeros.data(), 0, ggml_nbytes(w.t));
+                }
     }
 
     return true;
@@ -513,11 +576,26 @@ void DeviceExpertArena::free_slots() {
     }
     if (ctx_) ggml_free(ctx_);
     ctx_ = nullptr;
+    if (serial_experts_) std::vector<uint8_t>().swap(batch_stage_);
 }
 
 bool DeviceExpertArena::acquire(std::string & err) {
     if (slots_held()) return true;
-    return build_slots(err);
+    if (serial_experts_) {
+        constexpr size_t reserve=128*1024*1024;
+        const uint64_t avail=pio::mem_available_bytes();
+        if (!avail || avail < slot_peak_bytes_ + reserve) {
+            err = "insufficient measured headroom for experimental expert slot and upload scratch";
+            return false;
+        }
+    }
+    try {
+        return build_slots(err);
+    } catch (const std::bad_alloc &) {
+        free_slots();
+        err = "cannot allocate expert slot staging";
+        return false;
+    }
 }
 
 void DeviceExpertArena::release() {
@@ -705,6 +783,8 @@ void DeviceExpertArena::begin_graph() {
     // nothing still running can set it again, and a transient read error must not turn every later
     // device prefill into a decode failure.
     failed_ = false;
+    serial_ready_k_ = -1;
+    std::fill(serial_seen_.begin(),serial_seen_.end(),0);
     for (std::vector<uint8_t> & s : sched_)
         std::fill(s.begin(), s.end(), (uint8_t) 0);
     std::fill(dense_scheduled_.begin(), dense_scheduled_.end(), false);
@@ -721,7 +801,7 @@ void DeviceExpertArena::begin_graph() {
     // As many expert layers ahead as there are slots to put them in, in the order the graph runs
     // them, stopping at the first that would land in a slot already given.
     int given = 0;
-    for (const int b : run_block_) {
+    if (!serial_experts_) for (const int b : run_block_) {
         const int k = k_of(b);
         if (k < 0) continue;
         if (given == n_slots_ || expert_owner_[k % n_slots_] >= 0) break;
@@ -752,6 +832,53 @@ void DeviceExpertArena::dense_barrier(int il) {
         (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
 }
 
+bool DeviceExpertArena::serial_fill(int k,const std::vector<uint8_t> & used) {
+    if (k < 0 || k >= (int)order_.size() || !ctx_) return false;
+    const Layer & L=order_[(size_t)k];
+    serial_ready_k_=-1;
+    for(int p=0;p<n_proj_;++p) {
+        const Proj & pr=L.proj[p];
+        auto * w=twins_[0][p][(size_t)L.variant[p]].t;
+        const bool ok=detail::expert_batches((size_t)n_expert_,(size_t)pr.nb2,used,batch_byte_cap_,32,batch_stage_,
+            [&](uint32_t e,void * dst,size_t bytes) {
+                uint64_t cached=0;
+                const void * src=cache_?cache_->resident_slice(L.il,(int)e,p,cached):nullptr;
+                if(src&&cached==bytes){std::memcpy(dst,src,bytes);cache_bytes_+=bytes;return true;}
+                if(readers_[(size_t)pr.file_idx]->read(0,dst,pr.file_off+(uint64_t)e*pr.nb2,bytes)<0)return false;
+                read_bytes_+=bytes;return true;
+            },
+            [&](const uint32_t * ids,size_t count,const void * payload,size_t bytes){
+                return expert_batch_(w,ids,count,payload,bytes);
+            });
+        if(!ok) {
+            log_printf(LogLevel::Warn,"experimental OpenCL expert refill failed at layer %d projection %d",L.il,p);
+            return false;
+        }
+    }
+    serial_ready_k_=k;
+    return true;
+}
+
+bool DeviceExpertArena::check_expert_matmul(const ggml_tensor * t,int il) {
+    if (!serial_experts_) return true;
+    if (failed_ || serial_ready_k_<0 || k_of(block_at(il,0))!=serial_ready_k_ || !t || !t->src[0] ||
+        !t->buffer || ggml_backend_buffer_get_type(t->buffer)!=buft_) {
+        failed_=true;
+        return false;
+    }
+    const Layer & L=order_[(size_t)serial_ready_k_];
+    for(int p=0;p<n_proj_;++p) {
+        const auto * w=twins_[0][p][(size_t)L.variant[p]].t;
+        if(t->src[0]->buffer==w->buffer && t->src[0]->data==w->data && t->src[0]->extra==w->extra) {
+            serial_seen_[(size_t)serial_ready_k_]|=uint8_t(1u<<p);
+            return true;
+        }
+    }
+    log_printf(LogLevel::Warn,"experimental OpenCL expert graph did not use the prepared slot");
+    failed_=true;
+    return false;
+}
+
 void DeviceExpertArena::barrier(int il, const ggml_tensor * topk) {
     // The dense slot of this layer must have been waited for before the layer began: if the graph
     // never passed the node that paces it, its attention already ran on whatever the slot held.
@@ -773,21 +900,39 @@ void DeviceExpertArena::barrier(int il, const ggml_tensor * topk) {
     // loaders are busy with the prediction meanwhile.
     std::vector<uint8_t> used;
     int n_used = 0;
-    if (routed_ && topk && topk->type == GGML_TYPE_I32 && topk->ne[1] > 0) {
+    if ((routed_ || serial_experts_) && topk && topk->type == GGML_TYPE_I32 && topk->ne[1] > 0) {
         const int nu = (int) topk->ne[0], nt = (int) topk->ne[1];
         // A view of the full argsort: rows are nb[1] apart.
         const size_t stride = (size_t) topk->nb[1] / sizeof(int32_t);
+        if (serial_experts_ && (nu<=0 || nu>n_expert_ || nt<=0 || stride<(size_t)nu ||
+            topk->nb[0]!=sizeof(int32_t) || topk->nb[1]%sizeof(int32_t) ||
+            (size_t)nt > SIZE_MAX/stride || stride*(size_t)(nt-1)+(size_t)nu > ggml_nbytes(topk)/sizeof(int32_t))) {
+            failed_=true;return;
+        }
         std::vector<int32_t> rows(stride * (size_t) (nt - 1) + (size_t) nu);
         ggml_backend_tensor_get(topk, rows.data(), 0, rows.size() * sizeof(int32_t));
         used.assign((size_t) n_expert_, 0);
         for (int j = 0; j < nt; ++j)
             for (int q = 0; q < nu; ++q) {
                 const int32_t e = rows[(size_t) j * stride + (size_t) q];
+                if (serial_experts_ && (e<0 || e>=n_expert_)) {failed_=true;return;}
                 if (e >= 0 && e < n_expert_ && !used[(size_t) e]) {
                     used[(size_t) e] = 1;
                     ++n_used;
                 }
             }
+    }
+    if (serial_experts_) {
+        try {
+            if (failed_ || used.empty() || n_used==0 || !serial_fill(k,routed_?used:std::vector<uint8_t>{})) failed_=true;
+        } catch (const std::bad_alloc &) {
+            log_printf(LogLevel::Warn,"experimental OpenCL expert staging allocation failed");
+            failed_=true;
+        }
+        routed_used_ += (uint64_t)n_used;
+        routed_demand_ += (uint64_t)n_used;
+        stall_ns_ += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-t0).count();
+        return;
     }
     std::unique_lock<std::mutex> lk(mu_);
     // The graph has finished everything before this layer's routing, so layer k-1 is done with the
@@ -822,6 +967,16 @@ void DeviceExpertArena::barrier(int il, const ggml_tensor * topk) {
 }
 
 void DeviceExpertArena::end_graph() {
+    if (serial_experts_) {
+        const uint8_t expected=uint8_t((1u<<n_proj_)-1u);
+        for (size_t k=0;k<serial_seen_.size();++k) {
+            if (serial_seen_[k]!=expected) {
+                failed_=true;
+                log_printf(LogLevel::Warn,"experimental OpenCL expert graph incomplete at layer %d (seen=%u expected=%u)",order_[k].il,(unsigned)serial_seen_[k],(unsigned)expected);
+                break;
+            }
+        }
+    }
     std::unique_lock<std::mutex> lk(mu_);
     // A graph that stopped early leaves queued reads nobody will wait for: drop them, and wait only
     // for the ones a loader already holds.
