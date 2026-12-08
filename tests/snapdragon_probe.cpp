@@ -3,6 +3,7 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
+#include "opencl_moe_probe.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -197,15 +198,45 @@ int main(int argc,char **argv) {
 #if defined(__ANDROID__)
     if(argc!=3)return 2;
     if(std::strcmp(argv[1],"--npu")==0){report_cpu();return report_nnapi();}
-    if(std::strcmp(argv[1],"--cpu")!=0)return 2;
+    bool gpu_moe=std::strcmp(argv[1],"--gpu-moe")==0;
+    if(!gpu_moe && std::strcmp(argv[1],"--cpu")!=0)return 2;
     report_cpu();
     if(!load_cpu(argv[2]))return 1;
 #else
-    (void)argc;(void)argv;ggml_backend_load_all();
+    bool gpu_moe=false;ggml_backend_load_all();
 #endif
     auto dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     auto cpu=dev?ggml_backend_dev_init(dev,nullptr):nullptr;
     if(!cpu)return 1;
+#if defined(__ANDROID__)
+    if(gpu_moe) {
+        unsetenv("BMOE_S22_MOE_DIAGNOSTIC");
+        setenv("GGML_OPENCL_MOE_GEMV_MAX_TOK","1",1);
+        setenv("GGML_OPENCL_MOE_DECODE_WIMG","0",1);
+        auto reg=ggml_backend_load((std::string(argv[2])+"/libggml-opencl.so").c_str());
+        if(!reg || !ggml_backend_reg_dev_count(reg)) { ggml_backend_free(cpu);return 77; }
+        auto gpu_dev=ggml_backend_reg_dev_get(reg,0);
+        const bool before=moe_probe::supports_named(gpu_dev,"as.bmoe.s22.moe.diagnostic");
+        setenv("BMOE_S22_MOE_DIAGNOSTIC","1",1);
+        const bool experimental=moe_probe::supports_named(gpu_dev,"as.bmoe.s22.moe.diagnostic");
+        const bool normal=moe_probe::supports_named(gpu_dev,"blk.0.ffn_up_exps.weight");
+        std::printf("Expert support gate: default=%d diagnostic=%d normal_model=%d\n",before,experimental,normal);
+        if(before||normal||!experimental){
+            std::puts("SKIP: device does not have the targeted isolated expert path");
+            ggml_backend_free(cpu);return 77;
+        }
+        auto gpu=ggml_backend_dev_init(gpu_dev,nullptr);
+        auto upload=reinterpret_cast<moe_probe::Upload>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_stream_upload"));
+        if(!gpu||!upload){if(gpu)ggml_backend_free(gpu);ggml_backend_free(cpu);return 77;}
+        int rc=moe_probe::suite(cpu,gpu,upload);
+        ggml_backend_free(gpu);ggml_backend_free(cpu);return rc;
+    }
+#else
+    if(argc==2&&std::strcmp(argv[1],"--moe-oracle")==0){
+        int rc=moe_probe::suite(cpu,nullptr,nullptr);ggml_backend_free(cpu);return rc;
+    }
+    (void)gpu_moe;
+#endif
     bool ok=true;
     for(int tokens:{1,64}) {
         ok=cpu_case(cpu,GGML_TYPE_Q4_K,2048,512,tokens)&&ok;

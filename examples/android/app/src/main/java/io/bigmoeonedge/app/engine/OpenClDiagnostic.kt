@@ -24,6 +24,10 @@ object OpenClDiagnostic {
         listOf(if (npu) "--npu" else "--cpu", context.applicationInfo.nativeLibraryDir),
         if (npu) "NNAPI/FastRPC capability diagnostic" else "CPU MoE capability diagnostic", 180)
 
+    suspend fun gpuMoe(context: Context): String = runChild(context, hardwareExecutable,
+        listOf("--gpu-moe", context.applicationInfo.nativeLibraryDir),
+        "Experimental OpenCL expert matmul diagnostic", 180)
+
     private suspend fun runChild(context: Context, binary: String, args: List<String>, label: String, seconds: Long): String = runInterruptible(Dispatchers.IO) {
         val dir = context.applicationInfo.nativeLibraryDir
         val child = ProcessBuilder(listOf(File(dir, binary).absolutePath) + args)

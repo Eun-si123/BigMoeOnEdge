@@ -923,3 +923,31 @@ The existing A6x/A7x exclusion is intentionally unchanged. This does
 not establish correctness of the Adreno compiler, expert GEMV/GEMM or
 streaming integration. No APK or production activation from this branch
 until an isolated GPU test exercises repack/readback and expert matmul.
+
+### Isolated GPU expert arithmetic experiment
+
+On the portable repack branch, add a diagnostic-only support predicate:
+A7X, Q4_K/Q5_K/Q6_K, exact synthetic tensor name
+`as.bmoe.s22.moe.diagnostic`, explicit process-local opt-in. Before running,
+verify default support is false, diagnostic support true, and an ordinary
+model expert name still false. The normal production A6x/A7x gate is unchanged.
+
+18 shape/type combinations (1/32/64 tokens, gate/up and down projection
+shapes, Q4_K/Q5_K/Q6_K), 2 changing weight/routing rounds each. Top-8 router
+views have the padded 16-expert stride used by the router preprocessing;
+down projection uses 8 separate activation rows. Reuse the allocation and
+copied quantized metadata header, require exact byte readback and compare
+all outputs to the CPU graph plus sampled independent dequantized dot
+products. Three warmed timed computations, finite/repeat checks. CPU oracle
+control passed 18/18. No full model or scheduler fallback is involved.
+This only tests synthetic resident experts, not flash-streamed full-model
+offload. On the S22, use Plan > Run and copy GPU MoE test while unloaded.
+
+QNN follow-up: official ExecuTorch Android instructions provide the v69
+stub/skel deployment route, and current Qualcomm QAIRT support table lists
+SM8450/aarch64-android/API 36/v69. SDK has not been acquired; no QNN DSP
+execution performed. Third-party OnePlus reports do not establish app-UID
+access on Samsung. Obtain the official SDK and test a minimal HTP graph
+before attempting custom GGUF integration.
+- https://docs.pytorch.org/executorch/stable/android-qualcomm.html
+- https://docs.qualcomm.com/nav/home/QNN_general_overview.html
