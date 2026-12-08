@@ -1146,3 +1146,22 @@ run cap, read failure, exact payload bytes, and a real arena using the CPU
 stand-in: four adjacent experts now require one file-read call per
 projection instead of four. All 8 targeted host tests passed. This does
 not establish the physical phone's speed or sustained thermal behavior.
+
+### Recovery after 6742e02 load crash (physical cause unknown)
+
+User reported a load lasting about 125 s, followed by a stall, black
+screen and home launcher reinitialization. No Android exit reason,
+kernel log or native failure report supplied. System memory pressure
+is plausible, not established; the previous successful 373de4e load
+took 151.95 s. Suspend coalesced read experiment rather than repeatedly
+reproduce the failure. Restore the prior one-expert file-read path and
+bounce reservation, retain indexed GPU uploads and new stage counters.
+On Android require an additional 512 MiB estimated headroom instead of
+128 MiB for the experimental arena. This is a conservative policy,
+not a measured LMKD threshold or a guarantee against vendor memory use.
+For the explicit experiment only, omit the extra GPU timing warmup and
+automatic mismatch trace replay. Still require the full host/device
+logit comparison with the same acceptance threshold. The device timing
+is now cold; standard CPU-expert prefill verification is unchanged.
+Log the experimental confirmation phase and measured/estimated memory.
+8/8 targeted host tests passed. Physical recovery remains unverified.

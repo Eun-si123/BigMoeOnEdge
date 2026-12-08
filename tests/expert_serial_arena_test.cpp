@@ -114,7 +114,7 @@ int main(){
         check(arena.read_bytes()==4*(layers[0].proj[0].nb2+layers[0].proj[1].nb2+layers[1].proj[0].nb2+layers[1].proj[1].nb2),"only routed experts read");
         check(arena.expert_read_calls()==16,"four sparse reads per projection");
         check(arena.expert_upload_calls()==4,"one upload per projection");
-        // Dense routing: four contiguous experts per projection, coalesced.
+        // Dense routing: four contiguous experts per projection, restored reads.
         route[0]=0;route[1]=1;route[E]=2;route[E+1]=3;
         ggml_backend_tensor_set(ids,route.data(),0,route.size()*sizeof(int32_t));
         arena.begin_graph();
@@ -130,7 +130,7 @@ int main(){
             }
         }
         arena.end_graph();check(!arena.failed(),"contiguous graph complete");
-        check(arena.expert_read_calls()==20,"four contiguous reads coalesced to one per projection");
+        check(arena.expert_read_calls()==32,"four contiguous experts retain individual reads");
         check(arena.expert_upload_calls()==8,"second graph upload count");
         // New graph: a stale layer identity is rejected even though the
         // physical allocation is reused, then invalid routing is rejected.

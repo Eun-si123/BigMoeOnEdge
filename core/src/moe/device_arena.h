@@ -286,7 +286,6 @@ private:
     size_t slot_peak_bytes_ = 0;
     uint64_t expert_read_calls_=0,expert_upload_calls_=0;
     uint64_t expert_read_ns_=0,expert_upload_ns_=0,expert_setup_ns_=0;
-    size_t expert_read_cap_=0;
     static constexpr size_t batch_byte_cap_ = 32 * 1024 * 1024;
     std::vector<uint8_t> batch_stage_;
     int serial_ready_k_ = -1;

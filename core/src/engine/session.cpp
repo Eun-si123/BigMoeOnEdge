@@ -2328,9 +2328,20 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         // The device first and untimed: its first graph pays for kernel compilation and the arena's
         // first fill, which a timed pass would charge to every prefill after it.
         double warm = 0.0;
-        int rc = pass(true, false, warm);
-        if (rc == 0) rc = pass(false, true, host_s);
-        if (rc == 0) rc = pass(true, false, dev_s);
+        // The experimental arena allocates and repacks a layer on every
+        // device pass. Its correctness gate needs one host and one device
+        // pass, not an additional timing warmup. The resulting device time
+        // includes first-use work and must not be compared as a warm run.
+        int rc = 0;
+        if (!cfg.prefill.opencl_experts) rc = pass(true, false, warm);
+        if (rc == 0) {
+            if(cfg.prefill.opencl_experts) log_printf(LogLevel::Info,"experimental expert confirmation: host reference");
+            rc = pass(false, true, host_s);
+        }
+        if (rc == 0) {
+            if(cfg.prefill.opencl_experts) log_printf(LogLevel::Info,"experimental expert confirmation: device comparison (cold)");
+            rc = pass(true, false, dev_s);
+        }
         if (rc == 1) {
             why = "the device had no room for the confirmation prefill";
             prefill_lost = "no-room";
@@ -2362,7 +2373,7 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
                        << "\nMismatched zero-based positions:" << mismatch.str();
                 // Preserve the uninstrumented verdict; only then run an observational replay.
                 // Extra barriers can change fusion and scheduler behaviour.
-                if (cfg.prefill.device == "GPUOpenCL") {
+                if (cfg.prefill.device == "GPUOpenCL" && !cfg.prefill.opencl_experts) {
                     log_printf(LogLevel::Warn, "Uninstrumented prefill mismatch before replay: %s", report.str().c_str());
                     PrefillTrace trace;
                     double replay_s = 0;
