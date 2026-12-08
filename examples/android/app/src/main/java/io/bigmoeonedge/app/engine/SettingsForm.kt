@@ -120,3 +120,34 @@ fun loadTargetChosen(params: List<ParamSpec>?, cfg: ConfigState?): Boolean =
  */
 fun setByYou(params: List<ParamSpec>, cfg: ConfigState): List<ParamSpec> =
     params.filter { it.key in cfg.userKeys && !it.groupReadOnly }
+
+// Match all words, independent of case and CLI punctuation. Search schema
+// metadata, never live values (which may include credentials or paths).
+private val searchSeparators = Regex("[\\s_-]+")
+private fun searchWords(text: String) = text.trim().lowercase(java.util.Locale.ROOT)
+    .split(searchSeparators).filter { it.isNotEmpty() }
+
+fun settingsMatch(query: String, vararg fields: String): Boolean {
+    val words = searchWords(query)
+    val haystack = fields.flatMap { searchWords(it) }.joinToString(" ")
+    return words.isNotEmpty() && words.all { it in haystack }
+}
+
+/** The same visible rows, once each, ranked by label/key before help text. */
+fun searchSettings(params: List<ParamSpec>, query: String): List<ParamSpec> {
+    val words = searchWords(query)
+    if (words.isEmpty()) return emptyList()
+    return params.filter { it.settable() }.distinctBy { it.key }.mapNotNull { spec ->
+        val primary = listOf(spec.label, spec.key, spec.flag)
+        val secondary = listOf(spec.group, spec.groupLabel, spec.level)
+        val help = listOf(spec.help, spec.details) + spec.choices.flatMap { listOf(it.first, it.second) } +
+            spec.special.map { it.second }
+        val rank = when {
+            settingsMatch(query, *primary.toTypedArray()) -> 0
+            settingsMatch(query, *(primary + secondary).toTypedArray()) -> 1
+            settingsMatch(query, *(primary + secondary + help).toTypedArray()) -> 2
+            else -> return@mapNotNull null
+        }
+        spec to rank
+    }.sortedBy { it.second }.map { it.first }
+}

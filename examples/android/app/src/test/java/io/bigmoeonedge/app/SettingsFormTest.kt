@@ -11,6 +11,8 @@ import io.bigmoeonedge.app.engine.setByYou
 import io.bigmoeonedge.app.engine.resettableKeys
 import io.bigmoeonedge.app.engine.sameValue
 import io.bigmoeonedge.app.engine.settingsCards
+import io.bigmoeonedge.app.engine.searchSettings
+import io.bigmoeonedge.app.engine.settingsMatch
 import io.bigmoeonedge.app.engine.valueSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,6 +41,33 @@ class SettingsFormTest {
             ]""",
         ),
     )
+
+    @Test
+    fun searchFindsAdvancedAndBasicRowsWithoutDuplicates() {
+        assertEquals(listOf("cache", "warm", "dbg", "exp"), searchSettings(table, "CaChE").map { it.key })
+        assertEquals(listOf("dbg"), searchSettings(table, "--TRACE").map { it.key })
+        assertEquals(listOf("exp"), searchSettings(table, "drop cold").map { it.key })
+        // A help-text match is legitimate, but ranked after the exact label.
+        assertEquals(listOf("cache", "exp"), searchSettings(table + table, "expert cache").map { it.key })
+    }
+
+    @Test
+    fun searchMatchesGroupAndHelpButRanksDirectLabelsFirst() {
+        assertEquals(listOf("io"), searchSettings(table, "parallel reads").map { it.key })
+        assertEquals(listOf("cache", "warm"), searchSettings(table, "cache").take(2).map { it.key })
+        assertEquals(listOf("warm"), searchSettings(table, "cache warm").map { it.key })
+        assertTrue(settingsMatch("API-key", "Serve on the network", "API key"))
+        assertTrue(searchSettings(table, "   ").isEmpty())
+        assertFalse(settingsMatch("--", "Appearance"))
+        assertTrue(searchSettings(table, "missing term").isEmpty())
+    }
+
+    @Test
+    fun searchRetainsReadOnlyModelButExcludesNonEditableLaunchPaths() {
+        val path = table.first().copy(key = "private-path", groupReadOnly = false)
+        assertEquals(listOf("model"), searchSettings(table + path, "model").map { it.key })
+        assertTrue(searchSettings(table + path, "private-path").isEmpty())
+    }
 
     @Test
     fun cardsFollowTheGroupOrderAndListTheFormRowsInTableOrder() {

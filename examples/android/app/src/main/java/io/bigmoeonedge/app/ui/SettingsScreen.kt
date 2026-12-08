@@ -10,8 +10,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -48,6 +51,8 @@ import io.bigmoeonedge.app.engine.setByYou
 import io.bigmoeonedge.app.engine.resettableKeys
 import io.bigmoeonedge.app.engine.advancedCards
 import io.bigmoeonedge.app.engine.settingsCards
+import io.bigmoeonedge.app.engine.searchSettings
+import io.bigmoeonedge.app.engine.settingsMatch
 import io.bigmoeonedge.app.engine.valueSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,6 +92,9 @@ fun SettingsScreen(modifier: Modifier = Modifier, target: String = "", onLanded:
     var jump by remember { mutableStateOf("") }
     val landing = target.ifEmpty { jump }
     var confirmReset by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val searching = query.isNotBlank()
+
 
     fun set(key: String, value: Any?) = scope.launch {
         Engine.setConfig(mapOf(key to value)).onFailure { snackbar.showSnackbar(it.message ?: "not saved") }
@@ -109,6 +117,7 @@ fun SettingsScreen(modifier: Modifier = Modifier, target: String = "", onLanded:
         onLanded()
         jump = ""
         if (spec == null) return@LaunchedEffect
+        query = ""
         landedMine = !spec.groupReadOnly && spec.key in cfg.userKeys
         openCards = openCards + when {
             landedMine -> mapOf(MINE_SECTION to true)
@@ -123,140 +132,196 @@ fun SettingsScreen(modifier: Modifier = Modifier, target: String = "", onLanded:
         topBar = { TopAppBar(title = { Text("Settings") }, navigationIcon = { Box(Modifier.padding(start = 16.dp)) { BrandMark(wordmark = false) } }, colors = shellTopBarColors()) },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // First, because it is the one setting that reaches past this phone; its header says the state
-            // with the card folded.
-            val ctx = contextWarning(engine.info?.model.takeIf { engine.serverUp && engine.info?.ready == true }, params)
-            ShareSection(openCards[SHARE_SECTION] == true, { openCards = openCards + (SHARE_SECTION to it) }, engine.port, ctx) { jump = it }
-            val lookOpen = openCards[LOOK_SECTION] == true
-            FoldCard("Appearance", "", lookOpen, onToggle = { openCards = openCards + (LOOK_SECTION to !lookOpen) }) {
-                Appearance()
-            }
-            if (cfg != null && engine.ready && (cfg.reloadRequired || cfg.reloadKeys.isNotEmpty())) {
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Some changes only take effect after the model is reloaded.", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(
-                            shape = Corner, enabled = cfg.valid,
-                            onClick = { scope.launch { Engine.load(null).onFailure { snackbar.showSnackbar(it.message ?: "reload failed") } } },
-                        ) { Text("Reload") }
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it; landedOn = "" },
+                label = { Text("Search settings") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { defaultKeyboardAction(ImeAction.Done) }),
+            )
+            val normalScroll = rememberScrollState()
+            val searchScroll = rememberScrollState()
+            LaunchedEffect(query) { if (searching) searchScroll.scrollTo(0) }
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(if (searching) searchScroll else normalScroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (searching) {
+                    val results = remember(settable, query) { searchSettings(settable.orEmpty(), query) }
+                    val share = settingsMatch(query, "Serve on the network", "LAN Wi-Fi Ethernet address API key port")
+                    val look = settingsMatch(query, "Appearance", "theme light dark system")
+                    val app = settingsMatch(query, "This app", "Start engine Stop engine")
+                    val metrics = settingsMatch(query, "Metrics", "live figures CSV recording")
+                    val updates = io.bigmoeonedge.app.BuildConfig.RELEASE_UPDATES && settingsMatch(query, "Updates", "Check for updates")
+                    val localCount = listOf(share, look, app, metrics, updates).count { it }
+                    Text("${results.size + localCount} results", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (settable == null || cfg == null) {
+                        Hint("Engine settings are unavailable until the engine starts.")
+                    } else {
+                        val decisions = remember(cfg.plan) { cfg.plan.orEmpty().associateBy { it.knob } }
+                        if (!cfg.valid) Text("Configuration invalid: ${cfg.error}", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                        if (cfg.reloadRequired || cfg.reloadKeys.isNotEmpty()) Hint("Some changes only take effect after the model is reloaded.")
+                        results.forEach { spec ->
+                            key(spec.key) {
+                                BmoeCard(padding = 12.dp) {
+                                    Text(spec.groupLabel.ifEmpty { spec.group }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    ParamRow(spec, cfg, decisions[spec.key], readOnly = spec.groupReadOnly, landing = false,
+                                        onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) }, showLevel = true)
+                                }
+                            }
+                        }
+                    }
+                    if (share) {
+                        val ctx = contextWarning(engine.info?.model.takeIf { engine.serverUp && engine.info?.ready == true }, params)
+                        ShareSection(true, {}, engine.port, ctx) { jump = it }
+                    }
+                    if (look) BmoeCard(padding = 12.dp) { Text("Appearance"); Appearance() }
+                    if (app) BmoeCard(padding = 12.dp) { Text("This app"); AppSettings(engine.serverUp) }
+                    if (metrics) TextButton(onClick = onOpenMetrics) { Text("Metrics") }
+                    if (updates) Updates(engine.serverUp)
+                    if (results.isEmpty() && localCount == 0) Hint("No matching settings. Try a shorter word or a CLI option name.")
+                } else {
+                // First, because it is the one setting that reaches past this phone; its header says the state
+                // with the card folded.
+                val ctx = contextWarning(engine.info?.model.takeIf { engine.serverUp && engine.info?.ready == true }, params)
+                ShareSection(openCards[SHARE_SECTION] == true, { openCards = openCards + (SHARE_SECTION to it) }, engine.port, ctx) { jump = it }
+                val lookOpen = openCards[LOOK_SECTION] == true
+                FoldCard("Appearance", "", lookOpen, onToggle = { openCards = openCards + (LOOK_SECTION to !lookOpen) }) {
+                    Appearance()
+                }
+                if (cfg != null && engine.ready && (cfg.reloadRequired || cfg.reloadKeys.isNotEmpty())) {
+                    ElevatedCard(Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Some changes only take effect after the model is reloaded.", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            TextButton(
+                                shape = Corner, enabled = cfg.valid,
+                                onClick = { scope.launch { Engine.load(null).onFailure { snackbar.showSnackbar(it.message ?: "reload failed") } } },
+                            ) { Text("Reload") }
+                        }
                     }
                 }
-            }
-            if (cfg != null && !cfg.valid) {
-                Text("This configuration does not validate: ${cfg.error}. Loading a model is refused until it is fixed.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-            }
+                if (cfg != null && !cfg.valid) {
+                    Text("This configuration does not validate: ${cfg.error}. Loading a model is refused until it is fixed.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                }
 
-            // While the engine restarts (a sharing change, a new key) the rows stay where they are, so the
-            // page keeps its length and its scroll; a line above says why a change waits.
-            if (!engine.serverUp) {
-                Text(
-                    if (params != null) "The engine is restarting; changes apply once it is back." else "The engine is not running.",
-                    color = if (params != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                    fontSize = 13.sp,
-                )
-            }
-            when {
-                settable == null || cfg == null -> if (engine.serverUp) Text("Waiting for the engine…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else -> {
-                    val decisions = remember(cfg.plan) { cfg.plan.orEmpty().associateBy { it.knob } }
-                    val mine = remember(settable, cfg) { setByYou(settable, cfg) }
-                    val cards = remember(settable, mine) { settingsCards(settable, mine = mine.map { it.key }.toSet()) }
-                    // Everything else a client may set, behind one fold and cut into the same groups: the plan
-                    // sets these, and a person who wants to choose (the devices that run the prompt and the
-                    // answer, the cache, the reads) finds them all here.
-                    val advanced = remember(settable, mine) { advancedCards(settable, mine.map { it.key }.toSet()) }
-                    val resettable = remember(settable, cfg) { resettableKeys(cfg.userKeys, cfg.launchKeys, settable) }
+                // While the engine restarts (a sharing change, a new key) the rows stay where they are, so the
+                // page keeps its length and its scroll; a line above says why a change waits.
+                if (!engine.serverUp) {
+                    Text(
+                        if (params != null) "The engine is restarting; changes apply once it is back." else "The engine is not running.",
+                        color = if (params != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
+                    )
+                }
+                when {
+                    settable == null || cfg == null -> if (engine.serverUp) Text("Waiting for the engine…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> {
+                        val decisions = remember(cfg.plan) { cfg.plan.orEmpty().associateBy { it.knob } }
+                        val mine = remember(settable, cfg) { setByYou(settable, cfg) }
+                        val cards = remember(settable, mine) { settingsCards(settable, mine = mine.map { it.key }.toSet()) }
+                        // Everything else a client may set, behind one fold and cut into the same groups: the plan
+                        // sets these, and a person who wants to choose (the devices that run the prompt and the
+                        // answer, the cache, the reads) finds them all here.
+                        val advanced = remember(settable, mine) { advancedCards(settable, mine.map { it.key }.toSet()) }
+                        val resettable = remember(settable, cfg) { resettableKeys(cfg.userKeys, cfg.launchKeys, settable) }
 
-                    if (resettable.isNotEmpty()) {
-                        TextButton(shape = Corner, onClick = { confirmReset = true }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                            Text("Reset all my values (${resettable.size})", fontSize = 13.sp)
-                        }
-                    }
-                    if (confirmReset) {
-                        AlertDialog(
-                            onDismissRequest = { confirmReset = false },
-                            title = { Text("Reset all your values?") },
-                            text = {
-                                Text(
-                                    "Your ${resettable.size} ${if (resettable.size == 1) "value goes" else "values go"} back to the engine's " +
-                                        "default, or to the plan's where it decided one. What the engine was launched with and the model stay.",
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            confirmButton = { TextButton(shape = Corner, onClick = { confirmReset = false; reset(resettable) }) { Text("Reset") } },
-                            dismissButton = { TextButton(shape = Corner, onClick = { confirmReset = false }) { Text("Keep") } },
-                        )
-                    }
-
-                    // Every value the person set, on the form or off it, in one card and only there: nothing
-                    // they set is out of sight, each has its way back, and a reset returns it to its group.
-                    if (mine.isNotEmpty()) {
-                        val open = openCards[MINE_SECTION] == true
-                        FoldCard("Set by you · ${mine.size}", "", open, onToggle = { openCards = openCards + (MINE_SECTION to !open) }) {
-                            mine.forEach { spec ->
-                                ParamRow(
-                                    spec, cfg, decisions[spec.key], readOnly = false, landing = landedMine && spec.key == landedOn,
-                                    onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) },
-                                )
+                        if (resettable.isNotEmpty()) {
+                            TextButton(shape = Corner, onClick = { confirmReset = true }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                                Text("Reset all my values (${resettable.size})", fontSize = 13.sp)
                             }
                         }
-                    }
-                    cards.forEach { c ->
-                        val open = openCards[c.group] == true
-                        FoldCard(c.label, c.help, open, onToggle = { openCards = openCards + (c.group to !open) }) {
-                            c.params.forEach { spec ->
-                                ParamRow(
-                                    spec, cfg, decisions[spec.key], readOnly = c.readOnly, landing = !landedMine && spec.key == landedOn,
-                                    onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) },
-                                )
+                        if (confirmReset) {
+                            AlertDialog(
+                                onDismissRequest = { confirmReset = false },
+                                title = { Text("Reset all your values?") },
+                                text = {
+                                    Text(
+                                        "Your ${resettable.size} ${if (resettable.size == 1) "value goes" else "values go"} back to the engine's " +
+                                            "default, or to the plan's where it decided one. What the engine was launched with and the model stay.",
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                confirmButton = { TextButton(shape = Corner, onClick = { confirmReset = false; reset(resettable) }) { Text("Reset") } },
+                                dismissButton = { TextButton(shape = Corner, onClick = { confirmReset = false }) { Text("Keep") } },
+                            )
+                        }
+
+                        // Every value the person set, on the form or off it, in one card and only there: nothing
+                        // they set is out of sight, each has its way back, and a reset returns it to its group.
+                        if (mine.isNotEmpty()) {
+                            val open = openCards[MINE_SECTION] == true
+                            FoldCard("Set by you · ${mine.size}", "", open, onToggle = { openCards = openCards + (MINE_SECTION to !open) }) {
+                                mine.forEach { spec ->
+                                    ParamRow(
+                                        spec, cfg, decisions[spec.key], readOnly = false, landing = landedMine && spec.key == landedOn,
+                                        onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) },
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (advanced.isNotEmpty()) {
-                        val advOpen = openCards[ADVANCED_SECTION] == true
-                        FoldCard(
-                            "Advanced settings · ${advanced.sumOf { it.params.size }}",
-                            "Everything else the engine lets you set, which the plan usually decides: the devices that run " +
-                                "the prompt and the answer, the cache, the reads, and the experimental and debug options.",
-                            advOpen, onToggle = { openCards = openCards + (ADVANCED_SECTION to !advOpen) },
-                        ) {
-                            advanced.forEach { c ->
-                                val key = advancedCard(c.group)
-                                val open = openCards[key] == true
-                                FoldCard(c.label, c.help, open, onToggle = { openCards = openCards + (key to !open) }) {
-                                    c.params.forEach { spec ->
-                                        ParamRow(
-                                            spec, cfg, decisions[spec.key], readOnly = false, landing = !landedMine && spec.key == landedOn,
-                                            onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) }, showLevel = true,
-                                        )
+                        cards.forEach { c ->
+                            val open = openCards[c.group] == true
+                            FoldCard(c.label, c.help, open, onToggle = { openCards = openCards + (c.group to !open) }) {
+                                c.params.forEach { spec ->
+                                    ParamRow(
+                                        spec, cfg, decisions[spec.key], readOnly = c.readOnly, landing = !landedMine && spec.key == landedOn,
+                                        onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) },
+                                    )
+                                }
+                            }
+                        }
+                        if (advanced.isNotEmpty()) {
+                            val advOpen = openCards[ADVANCED_SECTION] == true
+                            FoldCard(
+                                "Advanced settings · ${advanced.sumOf { it.params.size }}",
+                                "Everything else the engine lets you set, which the plan usually decides: the devices that run " +
+                                    "the prompt and the answer, the cache, the reads, and the experimental and debug options.",
+                                advOpen, onToggle = { openCards = openCards + (ADVANCED_SECTION to !advOpen) },
+                            ) {
+                                advanced.forEach { c ->
+                                    val key = advancedCard(c.group)
+                                    val open = openCards[key] == true
+                                    FoldCard(c.label, c.help, open, onToggle = { openCards = openCards + (key to !open) }) {
+                                        c.params.forEach { spec ->
+                                            ParamRow(
+                                                spec, cfg, decisions[spec.key], readOnly = false, landing = !landedMine && spec.key == landedOn,
+                                                onSet = { set(spec.key, it) }, onReset = { reset(listOf(spec.key)) }, showLevel = true,
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = tokens.line)
-            val appOpen = openCards[APP_SECTION] == true
-            FoldCard("This app", "How this phone runs the engine.", appOpen, onToggle = { openCards = openCards + (APP_SECTION to !appOpen) }) {
-                AppSettings(engine.serverUp)
-            }
-            // Always here, on every front-end: a switch elsewhere hid it, and the person could not find it (#465).
-            BmoeCard(Modifier.clickable(onClick = onOpenMetrics), padding = 12.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Metrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                    Text(">", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(color = tokens.line)
+                val appOpen = openCards[APP_SECTION] == true
+                FoldCard("This app", "How this phone runs the engine.", appOpen, onToggle = { openCards = openCards + (APP_SECTION to !appOpen) }) {
+                    AppSettings(engine.serverUp)
                 }
-                Hint("The live figures of the current answer, and the CSV recording.")
+                // Always here, on every front-end: a switch elsewhere hid it, and the person could not find it (#465).
+                BmoeCard(Modifier.clickable(onClick = onOpenMetrics), padding = 12.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Metrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        Text(">", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Hint("The live figures of the current answer, and the CSV recording.")
+                }
+                if (io.bigmoeonedge.app.BuildConfig.RELEASE_UPDATES) Updates(engine.serverUp)
+                engine.info?.let { Text("Engine ${it.version}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Spacer(Modifier.height(24.dp))
+                }
             }
-            if (io.bigmoeonedge.app.BuildConfig.RELEASE_UPDATES) Updates(engine.serverUp)
-            engine.info?.let { Text("Engine ${it.version}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
