@@ -23,6 +23,7 @@
 #include "../moe/gguf_offsets.h"
 #include "../moe/tensor_names.h"
 #include "cache_brake.h"
+#include "load_memory_guard.h"
 #include "context_checkpoints.h"
 #include "context_fallback.h"
 #include "kv_cache_type.h"
@@ -2167,6 +2168,10 @@ bool Session::Impl::stage_experts_in_host_buffer(Opening & o) {
 bool Session::Impl::bind_streaming(Opening & o) {
     const SessionConfig & cfg = o.cfg;
     if (!capture_warmup(o)) return false;
+    std::string pressure_error;
+    if (!detail::PrefillPath::load_headroom(this->cfg.prefill.device, nullptr,
+                                            "after capture, before streamed weights", pressure_error))
+        return o.fail(pressure_error);
 
     const GgufOffsets & offs = o.meta().offsets;
     if (!offs.ok) return o.fail("cannot read gguf offsets: " + cfg.model_path);
@@ -2234,6 +2239,10 @@ bool Session::Impl::open_prefill_device(Opening & o) {
     const SessionConfig & cfg = o.cfg;
     std::string perr;
     if (prefill->open(ctx.get(), vocab, *hook, cfg.prefill, cfg.moe, o.n_layer_streamed, perr)) return true;
+    // A pressure refusal is transient, not an unsupported model or driver.
+    // Stop this opening even in best-effort mode; the context may still hold
+    // large GPU reservations. Do not run another graph in that same context.
+    if (perr.rfind(detail::opencl_load_guard_prefix, 0) == 0) return o.fail(perr);
     // dt:open.prefill.open
     if (!cfg.prefill.best_effort) return o.fail(perr);
     prefill_lost = "open";
@@ -2280,7 +2289,11 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
     const std::vector<llama_token> probe = detail::answer_probe_tokens(vocab, want);
     // A check that cannot run is not a verdict: the device stays as the plan or the caller set it,
     // and the line below says it was not confirmed.
-    std::string unchecked;
+    std::string unchecked, guard_error;
+    bool skip_warmup = cfg.prefill.opencl_experts;
+#if defined(__ANDROID__)
+    skip_warmup = skip_warmup || cfg.prefill.device == "GPUOpenCL";
+#endif
     if (probe.empty()) {
         unchecked = "the confirmation text does not tokenize";
     } else if (want < cfg.prefill.min_tokens) {
@@ -2294,8 +2307,11 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         for (int r = 0; r < rows; ++r)
             at[(size_t) r] = (int) ((int64_t) (r + 1) * want / rows) - 1; // the last position included
         std::vector<float> host_logits((size_t) rows * (size_t) n_vocab);
-        // 0 ran, 1 the device had no room, -1 the decode failed.
+        // 0 ran, 1 the device had no room, 2 the load guard refused, -1 decode failed.
         auto pass = [&](bool device, bool keep, double & secs, PrefillTrace * trace = nullptr) -> int {
+            if (!detail::PrefillPath::load_headroom(cfg.prefill.device, cfg.moe.enabled ? &source : nullptr,
+                                                   device ? "before device verification" : "before host verification",
+                                                   guard_error)) return 2;
             // Two wide graphs of one shape in a row would let llama.cpp reuse the first for the
             // second although the weights moved between them, which crashes (the reason min_tokens
             // keeps the two placements' shapes apart). A one-token host graph between them breaks
@@ -2318,6 +2334,9 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
             hook->set_prefill_trace(nullptr);
             secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             place_prefill(false);
+            if (!detail::PrefillPath::load_headroom(cfg.prefill.device, cfg.moe.enabled ? &source : nullptr,
+                                                   device ? "after device verification" : "after host verification",
+                                                   guard_error)) return 2;
             if (rc != 0) return -1;
             if (keep)
                 for (int r = 0; r < rows; ++r)
@@ -2328,12 +2347,12 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         // The device first and untimed: its first graph pays for kernel compilation and the arena's
         // first fill, which a timed pass would charge to every prefill after it.
         double warm = 0.0;
-        // The experimental arena allocates and repacks a layer on every
-        // device pass. Its correctness gate needs one host and one device
-        // pass, not an additional timing warmup. The resulting device time
-        // includes first-use work and must not be compared as a warm run.
+        // On Android/OpenCL and for the experimental arena, avoid the extra
+        // timing warmup. The reservation decode already exercised the device;
+        // correctness still compares the same host/device rows. Device
+        // timings may include first-use work, not a warmed benchmark.
         int rc = 0;
-        if (!cfg.prefill.opencl_experts) rc = pass(true, false, warm);
+        if (!skip_warmup) rc = pass(true, false, warm);
         if (rc == 0) {
             if(cfg.prefill.opencl_experts) log_printf(LogLevel::Info,"experimental expert confirmation: host reference");
             rc = pass(false, true, host_s);
@@ -2341,6 +2360,10 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
         if (rc == 0) {
             if(cfg.prefill.opencl_experts) log_printf(LogLevel::Info,"experimental expert confirmation: device comparison (cold)");
             rc = pass(true, false, dev_s);
+        }
+        if (rc == 2) {
+            llama_batch_free(b);
+            return o.fail(guard_error);
         }
         if (rc == 1) {
             why = "the device had no room for the confirmation prefill";
@@ -2373,7 +2396,7 @@ bool Session::Impl::confirm_prefill_device(Opening & o) {
                        << "\nMismatched zero-based positions:" << mismatch.str();
                 // Preserve the uninstrumented verdict; only then run an observational replay.
                 // Extra barriers can change fusion and scheduler behaviour.
-                if (cfg.prefill.device == "GPUOpenCL" && !cfg.prefill.opencl_experts) {
+                if (cfg.prefill.device == "GPUOpenCL" && !skip_warmup) {
                     log_printf(LogLevel::Warn, "Uninstrumented prefill mismatch before replay: %s", report.str().c_str());
                     PrefillTrace trace;
                     double replay_s = 0;
@@ -3049,12 +3072,21 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     Impl::Opening o{cfg, error, route_trace, compute_trace, io_trace};
 
     im.prefill_asked = cfg.prefill.device;
+    auto load_guard = [&](const char * phase, bool streamed = false) {
+        std::string why;
+        if (detail::PrefillPath::load_headroom(im.cfg.prefill.device,
+                streamed && cfg.moe.enabled ? &im.source : nullptr, phase, why)) return true;
+        return o.fail(why);
+    };
+    if (!load_guard("before model load")) return nullptr;
     // The order is load-bearing; each step's comment says what it needs from the ones before.
     if (!im.load_model(o)) return nullptr;
     detail::log_memory_snapshot("model-loaded");
     if (!im.read_model(o)) return nullptr;
     if (!im.build_hook(o)) return nullptr;
+    if (!load_guard("before context creation")) return nullptr;
     if (!im.create_contexts(o)) return nullptr;
+    if (!load_guard("after context creation")) return nullptr;
     // dt:open.answer-check
     if (check && !cfg.trial.answer_device.empty()) {
         check->ran = true;
@@ -3075,13 +3107,16 @@ std::unique_ptr<Session> Session::open_placed(const SessionConfig & cfg,
     if (!im.init_speculation(o)) return nullptr;
     // dt:open.stream
     if (cfg.moe.enabled && !im.bind_streaming(o)) return nullptr;
+    if (!load_guard("after streaming initialization", true)) return nullptr;
     // dt:open.unstreamed-record
     if (records_unstreamed(cfg) && !im.arm_unstreamed_record(o)) return nullptr;
     // dt:open.host-buffer
     if (!cfg.moe.expert_host_buffer.empty() && !im.stage_experts_in_host_buffer(o)) return nullptr;
     if (cfg.moe.device_cache_mb > 0 && !im.arm_device_cache(o)) return nullptr;
     if (im.prefill && !im.open_prefill_device(o)) return nullptr;
+    if (!load_guard("after device initialization", true)) return nullptr;
     if (im.prefill && cfg.prefill.verify && !im.confirm_prefill_device(o)) return nullptr;
+    if (!load_guard("after verification", true)) return nullptr;
     im.arm_decode_traces(o);
     im.arm_trials();
     // What came of the prefill device asked for, for the record of this model (MeasuredKnobs::prefill):

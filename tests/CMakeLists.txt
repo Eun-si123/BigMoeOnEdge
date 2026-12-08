@@ -456,3 +456,7 @@ add_executable(bmoe_knob_trial_test knob_trial_test.cpp)
 target_link_libraries(bmoe_knob_trial_test PRIVATE bmoe_core)
 add_test(NAME knob_trial COMMAND bmoe_knob_trial_test)
 
+
+add_executable(bmoe_load_memory_guard_test load_memory_guard_test.cpp)
+target_include_directories(bmoe_load_memory_guard_test PRIVATE ${CMAKE_SOURCE_DIR}/core/src/engine)
+add_test(NAME load_memory_guard COMMAND bmoe_load_memory_guard_test)

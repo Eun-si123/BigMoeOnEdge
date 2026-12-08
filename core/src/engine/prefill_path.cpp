@@ -1,6 +1,8 @@
 #include "prefill_path.h"
 
 #include "compute_reservation.h"
+#include "load_memory_guard.h"
+#include "../io/platform_io.h"
 #include "bmoe/log.h"
 
 #include "../moe/router_hook.h"
@@ -21,6 +23,41 @@ llama_token filler_token(const llama_vocab * vocab) {
 }
 
 } // namespace
+
+bool PrefillPath::load_headroom(const std::string & device, ExpertStreamSource * cache,
+                               const char * phase, std::string & err) {
+#if defined(__ANDROID__)
+    if (device != "GPUOpenCL") return true;
+    uint64_t available = pio::mem_available_bytes();
+    const uint64_t before = available;
+    if (cache && available && available < opencl_load_reserve && cache->cache_budget()) {
+        const auto stats = cache->stats();
+        const size_t next = guarded_cache_budget(available, cache->cache_budget(),
+                                                 stats.cache_resident_bytes, cache->cache_floor());
+        if (next < cache->cache_budget()) {
+            log_printf(LogLevel::Warn, "OpenCL load guard: %s, cache %zu -> %zu MiB",
+                       phase, cache->cache_budget() >> 20, next >> 20);
+            // A permanent limit for this session, not a temporary loan that
+            // could immediately grow back while the GPU keeps its allocation.
+            cache->set_cache_budget(next);
+            available = pio::mem_available_bytes();
+        }
+    }
+    log_printf(LogLevel::Info, "OpenCL load guard: %s, available %llu -> %llu MiB, reserve %llu MiB",
+               phase, (unsigned long long)(before >> 20), (unsigned long long)(available >> 20),
+               (unsigned long long)(opencl_load_reserve >> 20));
+    if (!available || available < opencl_load_reserve) {
+        err = std::string(opencl_load_guard_prefix) + phase +
+              " (available " + std::to_string(available >> 20) +
+              " MiB; require at least " + std::to_string(opencl_load_reserve >> 20) +
+              " MiB; zero means unavailable). Reduce context, batch or cache, or use CPU.";
+        return false;
+    }
+#else
+    (void)device; (void)cache; (void)phase; (void)err;
+#endif
+    return true;
+}
 
 ggml_backend_dev_t PrefillPath::find_device(const std::string & name, std::string & err) {
     if (ggml_backend_dev_t dev = ggml_backend_dev_by_name(name.c_str())) {
@@ -134,19 +171,23 @@ bool PrefillPath::open(llama_context * ctx,
                                    "resident on the device");
     }
 
+    if (!load_headroom(cfg.device, cache_read_, "before device weights", err)) return false;
     dev_ = std::make_unique<PrefillDevice>();
     std::string perr;
     log_printf(LogLevel::Info, "prefill-device %s: initialize layer weights", cfg.device.c_str());
     if (!dev_->init(devs_[0], layer_weights, hook.non_matrix_weights(), perr)) return fail(": " + perr);
+    if (!load_headroom(cfg.device, cache_read_, "before device state", err)) return false;
     std::string state_where;
     log_printf(LogLevel::Info, "prefill-device %s: initialize model state", cfg.device.c_str());
     if (!dev_->init_state(devs_[0], hook.captured_state_objects(), state_where, perr)) return fail(": " + perr);
     log_printf(LogLevel::Info, "prefill-device model state: %.1f MiB in %s",
                (double) dev_->state_bytes() / (1024.0 * 1024.0), state_where.c_str());
+    if (!load_headroom(cfg.device, cache_read_, "before device arena", err)) return false;
     log_printf(LogLevel::Info, "prefill-device %s: initialize arena", cfg.device.c_str());
     if (moe.enabled && !open_arena(cfg, moe, dense_per_layer, err)) return false;
     hook.count_device_nodes(true);
 
+    if (!load_headroom(cfg.device, cache_read_, "before device reservation decode", err)) return false;
     log_printf(LogLevel::Info, "prefill-device %s: reservation decode (%d tokens)", cfg.device.c_str(), cfg.min_tokens);
     if (!reserve_on_device(ctx, vocab, cfg.min_tokens)) return fail(": the device-placed reservation decode failed");
     log_printf(LogLevel::Info, "prefill-device %s: %zu layer tensors, %.1f MiB copied; graphs >= %d tokens run there",

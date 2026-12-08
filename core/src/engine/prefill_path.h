@@ -37,6 +37,11 @@ public:
     // runs on the CPU: the device is a speed-up, never a condition for the model to load.
     static ggml_backend_dev_t find_device(const std::string & name, std::string & err);
 
+    // Android OpenCL only. At safe load boundaries (never during a graph),
+    // reclaim expert-cache memory if possible, remeasure, or refuse the load.
+    static bool load_headroom(const std::string & device, ExpertStreamSource * cache,
+                              const char * phase, std::string & err);
+
     // The auto-selected devices minus those that could only be dead weight in a run with no prefill
     // device, or null when none is dropped (llama.cpp's own choice then stands). See the definition.
     static const ggml_backend_dev_t * devices_without_prefill(std::vector<ggml_backend_dev_t> & keep);

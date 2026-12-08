@@ -1165,3 +1165,32 @@ logit comparison with the same acceptance threshold. The device timing
 is now cold; standard CPU-expert prefill verification is unchanged.
 Log the experimental confirmation phase and measured/estimated memory.
 8/8 targeted host tests passed. Physical recovery remains unverified.
+
+### Android confirmed low-memory exits; load guard candidate
+
+Android ApplicationExitInfo on SM-S908N recorded four LOW_MEMORY (3)
+terminations of the app, all importance=100, at 2026-12-09 02:18:25,
+02:21:07, 02:28:41 and 02:30:39 KST. Other eight records were PACKAGE_UPDATED.
+The reported app RSS is a final sample, not total/peak native+GPU memory.
+A reduced CPU-only configuration subsequently loaded successfully.
+This establishes memory-related process kills, not the specific
+allocation responsible. Exact GPU and system peak memory remain unknown.
+
+New Android GPUOpenCL load guard checks available memory at safe
+boundaries around model/context creation, streaming capture and dense
+weights, arena/reservation, and confirmation passes. First heuristic
+reserve is 1024 MiB; this is not an Android LMKD threshold. If low and
+a streamed cache exists, reduce its current session budget toward the
+one-token-cycle floor, using resident bytes rather than assuming the
+whole budget is occupied; remeasure before continuing. No growth,
+persistent user configuration change or eviction during a running
+graph. Missing or inadequate headroom refuses the load with the phase
+and available memory, without treating it as a numerical mismatch.
+The usual CPU path and other platforms are unchanged. For Android
+GPUOpenCL skip the redundant timing warmup and automatic mismatch trace
+replay; retain the same host/device comparison and acceptance threshold.
+This is not a hard memory cap: vendor allocation, reclaim, LMKD and
+other processes can still cause a kill between checks. Do not
+deliberately reproduce the high-memory configuration. Start from the
+known working small CPU configuration and change only the prefill
+device if further physical testing is justified.
