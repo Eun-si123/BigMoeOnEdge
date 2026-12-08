@@ -227,8 +227,9 @@ int main(int argc,char **argv) {
         }
         auto gpu=ggml_backend_dev_init(gpu_dev,nullptr);
         auto upload=reinterpret_cast<moe_probe::Upload>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_stream_upload"));
-        if(!gpu||!upload){if(gpu)ggml_backend_free(gpu);ggml_backend_free(cpu);return 77;}
-        int rc=moe_probe::suite(cpu,gpu,upload);
+        auto read=reinterpret_cast<moe_probe::RawRead>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_opencl_moe_probe_read"));
+        if(!gpu||!upload||!read){if(gpu)ggml_backend_free(gpu);ggml_backend_free(cpu);return 77;}
+        int rc=moe_probe::suite(cpu,gpu,upload,read);
         ggml_backend_free(gpu);ggml_backend_free(cpu);return rc;
     }
 #else

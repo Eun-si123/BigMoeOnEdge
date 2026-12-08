@@ -951,3 +951,34 @@ access on Samsung. Obtain the official SDK and test a minimal HTP graph
 before attempting custom GGUF integration.
 - https://docs.pytorch.org/executorch/stable/android-qualcomm.html
 - https://docs.qualcomm.com/nav/home/QNN_general_overview.html
+
+### SM-S908N physical expert diagnostic: scale/min candidate and raw buffer oracle
+
+24f302a on Adreno 730: support gate default=0, diagnostic=1, normal_model=0.
+All attempted inverse readbacks exact. Q4_K/Q5_K failed all 12 arithmetic
+cases, with independent reference NMSE 8.61–23.39. Q6_K passed all six
+cases / 12 changing weight+route rounds; decode NMSE <=1.32e-14 and
+prefill <=3.43e-7. At 64 tokens CPU/GPU were 15.953/8.753 ms (up) and
+16.494/10.408 ms (down), round 0. However Q6 uploads took ~56–63 ms for
+~13.1 MiB of synthetic weights; resident speed does not establish streaming
+speedup. No production gate changed.
+
+Candidate: replace pointer-output scale/min extraction in Q4/Q5 expert
+GEMV and GEMM with a packed uint return; avoid half narrowing of Q5
+decode scale/min; compile these four programs without relaxed math on A7X.
+This is a hypothesis, not a demonstrated driver root cause. Read the
+device SoA components directly, comparing every byte to an independent
+host oracle based on GGUF logical coordinates; report first mismatch
+separately for low/high quants, d, dmin and scales. Inverse readback alone
+can conceal mutually compensating conversion/restore errors. If the raw
+layout passes but single-token arithmetic fails, run one-hot feature
+probes to isolate subblock decoding. No scheduler fallback.
+
+Q6 upload candidate replaces the dynamically indexed private 16-word
+array with one accumulator per output word. Exact host layout and restore
+pass; actual Qualcomm compiler latency and correctness still need measurement.
+54 host layout fixtures / 12936 blocks also exercise the new raw oracle,
+with three deliberate corruptions rejected. 2097152 scale/min field
+comparisons pass. Generic Clang accepts cvt and Q4/Q5 GEMV; the GEMM sources
+use Qualcomm-specific float32 and cannot be fully syntax-checked by this
+generic compiler. Native ARM64 build does not compile device OpenCL C.

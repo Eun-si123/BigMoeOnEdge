@@ -327,6 +327,7 @@ if(PYTHON3 AND NOT ANDROID AND EXISTS "${CMAKE_SOURCE_DIR}/third_party/llama.cpp
     add_test(NAME gdn_reduction_order COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/gdn_reduction_test.py)
     if(UNIX AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME moe_repack_host_layout COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}" ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/moe_repack_host_test.py)
+        add_test(NAME moe_scale_host COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}" ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/moe_scale_host_test.py)
     endif()
 endif()
 

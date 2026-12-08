@@ -14,6 +14,7 @@
 namespace moe_probe {
 using Clock = std::chrono::steady_clock;
 using Upload = bool (*)(ggml_tensor *,void *,const void *,size_t);
+using RawRead = bool (*)(const ggml_tensor *,int,void *,size_t);
 inline double ms(Clock::time_point t) {
     return std::chrono::duration<double,std::milli>(Clock::now()-t).count();
 }
@@ -116,7 +117,60 @@ inline double oracle(ggml_type type,const std::vector<unsigned char>& bytes,
     }
     return err/std::max(den,1e-20);
 }
-inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,
+// Independent host layout oracle: index each logical quant by its GGUF
+// block/group/element coordinates, not by the device packing algorithm.
+inline bool raw_layout(const ggml_tensor * w,RawRead read,const std::vector<unsigned char>& bytes) {
+    if(!read)return false;
+    const int k=int(w->ne[0]),m=int(w->ne[1]),experts=int(w->ne[2]),kb=k/256;
+    const bool q4=w->type==GGML_TYPE_Q4_K,q5=w->type==GGML_TYPE_Q5_K;
+    const int block=q4?144:q5?176:210,scale_n=q4||q5?12:16,high_n=q4?0:q5?32:64;
+    const size_t count=size_t(kb)*m*experts;
+    if(bytes.size()!=count*block)return false;
+    std::vector<unsigned char> parts[5];
+    parts[0].resize(count*128);parts[1].resize(count*high_n);
+    parts[2].resize(count*2);if(q4||q5)parts[3].resize(count*2);
+    parts[4].resize(count*scale_n);
+    for(int e=0;e<experts;++e)for(int r=0;r<m;++r)for(int b=0;b<kb;++b){
+        size_t row_block=(size_t(e)*m+r)*kb+b;
+        size_t dst=(size_t(e)*kb+b)*m+r;
+        const auto * src=bytes.data()+row_block*block;
+        const auto * q=src+(q4?16:q5?48:0);
+        const auto * h=src+(q5?16:128);
+        std::memcpy(parts[2].data()+dst*2,src+(q4||q5?0:208),2);
+        if(q4||q5)std::memcpy(parts[3].data()+dst*2,src+2,2);
+        std::memcpy(parts[4].data()+row_block*scale_n,src+(q4||q5?4:192),scale_n);
+        for(int i=0;i<256;++i){
+            const int group=q4||q5?i/64:(i/128)*2+(i/32)%2;
+            const int shift=q4||q5?4*((i/32)%2):4*((i/64)%2);
+            const unsigned lo=(q[group*32+i%32]>>shift)&15u;
+            const size_t index=((size_t(e)*kb+b)*m*32+(i/8)*m+r)*4+(i%8)/2;
+            parts[0][index]|=static_cast<unsigned char>(lo<<(4*(i%2)));
+            if(q5){
+                const unsigned bit=(h[i%32]>>(i/32))&1u;
+                const size_t off=((size_t(e)*kb+b)*m*8+(i/32)*m+r)*4+(i%32)/8;
+                parts[1][off]|=static_cast<unsigned char>(bit<<(i%8));
+            }else if(!q4){
+                const unsigned bits=(h[(i/128)*32+i%32]>>(2*((i/32)%4)))&3u;
+                const size_t off=((size_t(e)*kb+b)*m*16+(i/16)*m+r)*4+(i%16)/4;
+                parts[1][off]|=static_cast<unsigned char>(bits<<(2*(i%4)));
+            }
+        }
+    }
+    const char * names[]={"low-quants","high-quants","d","dmin","scales"};
+    bool ok=true;
+    for(int i=0;i<5;++i)if(!parts[i].empty()){
+        std::vector<unsigned char> got(parts[i].size());
+        if(!read(w,i,got.data(),got.size())){
+            std::printf("Raw SoA %s read failed\n",names[i]);ok=false;continue;
+        }
+        auto it=std::mismatch(parts[i].begin(),parts[i].end(),got.begin());
+        if(it.first!=parts[i].end()){
+            std::printf("Raw SoA %s mismatch offset=%zu expected=%u actual=%u\n",names[i],size_t(it.first-parts[i].begin()),unsigned(*it.first),unsigned(*it.second));ok=false;
+        }else std::printf("Raw SoA %s exact (%zu bytes)\n",names[i],got.size());
+    }
+    return ok;
+}
+inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read,
                      ggml_type type,int k,int m,int tokens,int channels) {
     constexpr int experts=16,top=8;
     std::printf("START expert %s K=%d M=%d tokens=%d channels=%d experts=%d top=%d\n",
@@ -153,16 +207,42 @@ inline bool run_case(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,
         auto t=Clock::now();
         if(!candidate.write(bytes)||candidate.w->extra!=candidate.alias.extra)return false;
         upload_ms=ms(t);
+        const bool raw_ok=raw_layout(&candidate.alias,read,bytes);
         ggml_backend_tensor_get(&candidate.alias,readback.data(),0,readback.size());
         if(readback!=bytes){
             auto it=std::mismatch(bytes.begin(),bytes.end(),readback.begin());
             std::printf("FAIL byte readback offset=%zu\n",size_t(it.first-bytes.begin()));return false;
         }
+        if(!raw_ok)return false;
         if(!candidate.execute(input,route,b,gpu_ms))return false;
         double cross=distance(a,b),error=oracle(type,bytes,input,route,b,k,m,experts,top,tokens,channels);
         std::printf("round=%d readback=exact CPU_NMSE=%g GPU_NMSE=%g cross_NMSE=%g cpu_ms=%.3f gpu_ms=%.3f upload_ms=%.3f\n",
                     round,cpu_error,error,cross,cpu_ms,gpu_ms,upload_ms);
-        if(!std::isfinite(cross)||!std::isfinite(error)||cross>.005||error>.005)return false;
+        if(!std::isfinite(cross)||!std::isfinite(error)||cross>.005||error>.005){
+            // If the physical bytes are correct, isolate scale/min and nibble
+            // interpretation with one-hot activations on different subblocks.
+            if(type!=GGML_TYPE_Q6_K && tokens==1 && channels==1){
+                auto * traits=ggml_get_type_traits(type);
+                std::vector<float> basis(input.size(),0),out,row(k);
+                const size_t stride=ggml_row_size(type,k);
+                for(int i:{0,1,32,127,128,255,256,k-1}){
+                    if(i>=k)continue;
+                    std::fill(basis.begin(),basis.end(),0);
+                    basis[i]=1;
+                    double ignored=0;
+                    if(!candidate.execute(basis,route,out,ignored))break;
+                    double err2=0,ref2=0;
+                    for(int j=0;j<top;++j)for(int r=0;r<m;++r){
+                        traits->to_float(bytes.data()+(size_t(route[j])*m+r)*stride,row.data(),k);
+                        double v=row[i],got=out[size_t(j)*m+r];
+                        err2+=(v-got)*(v-got);ref2+=v*v;
+                    }
+                    traits->to_float(bytes.data()+size_t(route[0])*m*stride,row.data(),k);
+                    std::printf("ONE_HOT feature=%d NMSE=%g row0_expected=%g row0_actual=%g\n",i,err2/std::max(ref2,1e-20),row[i],out[0]);
+                }
+            }
+            return false;
+        }
     }
     return true;
 }
@@ -178,7 +258,7 @@ inline bool supports_named(ggml_backend_dev_t dev,const char * name) {
     bool supported=ggml_backend_dev_supports_op(dev,y);
     ggml_free(c);return supported;
 }
-inline int suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload) {
+inline int suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload,RawRead read=nullptr) {
     auto reg=ggml_backend_dev_backend_reg(ggml_backend_get_device(cpu));
     auto threads=reinterpret_cast<ggml_backend_set_n_threads_t>(ggml_backend_reg_get_proc_address(reg,"ggml_backend_set_n_threads"));
     if(!threads)return 1;
@@ -187,7 +267,7 @@ inline int suite(ggml_backend_t cpu,ggml_backend_t gpu,Upload upload) {
         threads(cpu,tokens==1?2:4);
         for(auto type:{GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K}){
             for(int down:{0,1}){
-                bool ok=run_case(cpu,gpu,upload,type,down?512:2048,down?2048:512,tokens,down?8:1);
+                bool ok=run_case(cpu,gpu,upload,read,type,down?512:2048,down?2048:512,tokens,down?8:1);
                 if(ok)++pass;else ++fail;
             }
         }

@@ -23,6 +23,7 @@ def body(name, prefix):
 
 preamble = r"""
 #include <cstdint>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -40,6 +41,21 @@ static uint get_global_id(uint n){return ids[n];}
 blocks = "\n".join(re.search(r"struct block_q" + k + r"_K\s*\{[^}]+\};", src).group() for k in ("4", "5", "6"))
 kernels = "\n".join([body("trans4_pack_word", "static inline uint "), body("trans4_restore_word", "static inline void ")] +
     [body("kernel_" + op + "_block_q" + k + "_k_trans4_ns", "kernel void ") for k in ("4","5","6") for op in ("convert","restore")])
+# Exercise the exact new device-readback oracle with the simulated kernel's
+# physical component buffers, including a deliberate single-byte corruption.
+probe=(root/"tests/opencl_moe_probe.h").read_text()
+raw=probe[probe.index("inline bool raw_layout("):probe.index("inline bool run_case(")]
+raw_preamble=r"""
+enum ggml_type {GGML_TYPE_Q4_K,GGML_TYPE_Q5_K,GGML_TYPE_Q6_K};
+struct ggml_tensor {int64_t ne[4];ggml_type type;};
+using RawRead=bool(*)(const ggml_tensor*,int,void*,size_t);
+static const void * raw_parts[5];
+static size_t raw_sizes[5];
+static bool read_component(const ggml_tensor*,int i,void *out,size_t n){
+    if(i<0||i>=5||n!=raw_sizes[i])return false;
+    std::memcpy(out,raw_parts[i],n);return true;
+}
+"""
 harness = r"""
 static void require(bool x){if(!x){std::fprintf(stderr,"FAIL repack layout/roundtrip\n");std::exit(1);}}
 static std::mt19937 rng(730);
@@ -108,6 +124,18 @@ template<class B> void fixture(int k,int rows,int experts){
             }
         }
     }
+    ggml_tensor tensor{{k,rows,experts,1},q4?GGML_TYPE_Q4_K:q5?GGML_TYPE_Q5_K:GGML_TYPE_Q6_K};
+    const auto * bytes=reinterpret_cast<const uchar*>(a.data());
+    std::vector<uchar> encoded(bytes,bytes+n*sizeof(B));
+    raw_parts[0]=q.data();raw_sizes[0]=q.size()*sizeof(uint);
+    raw_parts[1]=h.data();raw_sizes[1]=h.size()*sizeof(uint);
+    raw_parts[2]=d.data();raw_sizes[2]=d.size()*sizeof(half);
+    raw_parts[3]=dm.data();raw_sizes[3]=dm.size()*sizeof(half);
+    raw_parts[4]=s.data();raw_sizes[4]=s.size();
+    require(raw_layout(&tensor,read_component,encoded));
+    if(k==256&&rows==1&&experts==1){
+        q[0]^=1;require(!raw_layout(&tensor,read_component,encoded));q[0]^=1;
+    }
     visit([&]{
         if constexpr(q4)kernel_restore_block_q4_k_trans4_ns(q.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
         else if constexpr(q5)kernel_restore_block_q5_k_trans4_ns(q.data(),h.data(),d.data(),dm.data(),s.data(),out.data(),k,rows,15,240);
@@ -128,6 +156,9 @@ int main(){
 with tempfile.TemporaryDirectory() as tmp:
     cpp=pathlib.Path(tmp)/"repack.cpp"
     exe=pathlib.Path(tmp)/"repack"
-    cpp.write_text(preamble+blocks+"\n"+kernels+"\n"+harness)
+    cpp.write_text(preamble+blocks+"\n"+kernels+"\n"+raw_preamble+raw+harness)
     subprocess.run([os.environ.get("CXX","c++"),"-std=c++17","-O2", "-Wall", "-Wextra", "-Wno-unknown-pragmas", str(cpp),"-o",str(exe)],check=True)
-    subprocess.run([str(exe)],check=True)
+    result=subprocess.run([str(exe)],check=True,capture_output=True,text=True)
+    print(result.stdout.splitlines()[-1])
+    assert result.stdout.count("Raw SoA low-quants mismatch")==3
+    print("PASS raw device layout oracle (54 fixtures, 3 injected errors)")
